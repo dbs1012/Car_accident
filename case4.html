@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>추돌사고 3D 시뮬레이션</title>
+<meta name="claude:search" content="앞차를 뒤따르던 차량이 안전거리를 지키지 않거나 전방주시를 소홀히 해 앞차 뒷범퍼를 들이받는 추돌사고를 3D로 재현하는 시뮬레이션입니다. 차간거리와 정지거리를 비교하고 과실비율을 보여줍니다. 도표 차41-1 블랙박스 재현 도구와 비슷합니다.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#10151c;--fg:#f2f5f8;--mut:#9fb0c0;--pn:rgba(16,21,28,.84);--ac:#4aa3ff;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;overflow:hidden}
+canvas{display:block;width:100%;height:100%}
+#ui{position:fixed;left:0;right:0;top:env(safe-area-inset-top,0px);padding:10px;display:flex;flex-direction:column;gap:8px;pointer-events:none}
+.row{display:flex;flex-wrap:wrap;gap:6px;pointer-events:auto}
+button{background:var(--pn);color:var(--fg);border:1px solid #33414f;border-radius:8px;padding:8px 10px;font-size:13px;cursor:pointer}
+button.on{background:var(--ac);color:#04111f;border-color:var(--ac);font-weight:700}
+#info{position:fixed;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom,0px));background:var(--pn);border:1px solid #33414f;border-radius:12px;padding:12px 14px;max-width:600px;font-size:13px;line-height:1.5}
+#info b{font-size:14px}
+.leg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 8px}
+#m{margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(255,255,255,.07)}
+#bar{display:none;margin-top:8px}
+#bar .t{display:flex;height:22px;border-radius:6px;overflow:hidden;font-size:12px;font-weight:700}
+#bar .t div{display:flex;align-items:center;justify-content:center;color:#fff;transition:width .8s;white-space:nowrap}
+#flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="ui">
+  <div class="row" id="sc"></div>
+  <div class="row"><button id="rp">▶ 다시 재생</button><button id="v0">추격 시점</button><button id="v1">탑뷰</button><button id="v2">뒤차 블랙박스</button></div>
+</div>
+<div id="info">
+  <div class="leg"><i style="background:#2f7bff"></i>앞차 F (피추돌) <i style="background:#e5392e"></i>뒤차 R (추돌) <i style="background:#e8c11d"></i>R 반응거리 <i style="background:#e8761d"></i>R 제동거리</div>
+  <div id="desc" style="margin-top:6px"></div>
+  <div id="m"></div>
+  <div id="bar"><div class="t"><div id="ba" style="background:#2f7bff"></div><div id="bb" style="background:#e5392e"></div></div><div id="why" style="margin-top:6px;color:var(--mut)"></div></div>
+</div>
+<div id="flash"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// v=16m/s(58km/h), 뒤차 제동 7m/s², 앞차 제동 시작 t=1s
+const V=16,DR=7;
+const SC=[
+ {n:'① 안전거리 확보',g:30,rt:.75,dF:6,q:1,d:'전방 정체로 앞차가 감속하지만, 뒤차가 충분한 거리를 두고 있어 정지합니다.',rf:null},
+ {n:'② 안전거리 미확보 0:100',g:8,rt:.75,dF:7.5,q:1,d:'전방 정체로 앞차가 정당하게 감속하는데, 뒤차의 차간거리가 짧아 멈추지 못합니다.',rf:[0,100,'앞차 0 : 뒤차 100','기본 과실: 뒤차는 앞차가 급정지해도 피할 수 있는 안전거리 유지 의무']},
+ {n:'③ 전방주시 태만 0:100',g:25,rt:2.5,dF:6,q:1,d:'뒤차 운전자가 한눈을 팔아 반응이 2.5초 늦습니다. 거리는 어느 정도 있어도 충돌합니다.',rf:[0,100,'앞차 0 : 뒤차 100','기본 과실: 전방주시 태만으로 제동이 늦은 뒤차 100%']},
+ {n:'④ 이유 없는 급정지',g:12,rt:.75,dF:9,q:0,d:'전방에 장애물도 정체도 없는데 앞차가 고의로 급정지합니다.',rf:[15,85,'앞차 10~20 : 뒤차 80~90','합리적 이유 없는 고의 급정지 → 앞차에 +10~20% 가산 (그림은 중간값 15:85)']}
+];
+const R=new THREE.WebGLRenderer({antialias:true});R.setPixelRatio(Math.min(devicePixelRatio,2));R.setSize(innerWidth,innerHeight);document.body.prepend(R.domElement);
+const sc=new THREE.Scene();sc.background=new THREE.Color(0x9cc9ee);sc.fog=new THREE.Fog(0x9cc9ee,70,300);
+const cam=new THREE.PerspectiveCamera(55,innerWidth/innerHeight,.1,500);
+sc.add(new THREE.HemisphereLight(0xffffff,0x557744,.9));
+const sun=new THREE.DirectionalLight(0xffffff,.8);sun.position.set(30,50,20);sc.add(sun);
+const M=(c,o)=>new THREE.MeshLambertMaterial(Object.assign({color:c},o||{}));
+function box(w,h,d,m,x,y,z,p){const o=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);o.position.set(x,y,z);(p||sc).add(o);return o}
+box(200,.1,600,M(0x4f9a4a),0,-.1,-200);
+box(8.4,.1,600,M(0x33373d),0,0,-200);
+for(const x of[-4,4])box(.2,.12,600,M(0xffffff),x,.02,-200);
+for(let z=80;z>-420;z-=8)box(.2,.12,3,M(0xffffff),0,.02,z);
+for(let z=60;z>-400;z-=20)for(const s of[-1,1]){box(.2,3.2,.2,M(0x888888),s*5.5,1.6,z);box(.3,.3,.3,M(0xffe9a0),s*5.5,3.3,z)}
+function car(col){const g=new THREE.Group();
+  box(1.8,.6,4.4,M(col),0,.65,0,g);box(1.5,.55,2.2,M(0x1d2b3a),0,1.2,.2,g);box(1.52,.12,2.22,M(col),0,1.5,.2,g);
+  for(const x of[-.9,.9])for(const z of[-1.4,1.4]){const w=new THREE.Mesh(new THREE.CylinderGeometry(.35,.35,.25,14),M(0x111111));w.rotation.z=Math.PI/2;w.position.set(x,.35,z);g.add(w)}
+  box(1.5,.2,.05,M(0xffffcc,{emissive:0x888844}),0,.7,-2.21,g);
+  g.userData.br=box(1.5,.2,.05,M(0xcc0000,{emissive:0x550000}),0,.75,2.21,g);
+  sc.add(g);return g}
+const F=car(0x2f7bff),Rr=car(0xe5392e);
+const Q=[0x8a8f96,0xb9bdc2,0x6d7279,0xa0a5ab].map(c=>{const g=car(c);g.userData.br.material.emissive.set(0xaa0000);return g});
+const zone=new THREE.Group();sc.add(zone);
+let st={},cur=0,view=0,t=0;
+function reset(i){cur=i;const s=SC[i];t=0;
+  const zF0=-(s.g+4.4);
+  st={F:{x:2,z:zF0,v:V,y:0,w:0},R:{x:2,z:0,v:V,y:0,w:0},hit:false,th:0,done:0};
+  const fStop=V*V/(2*s.dF),rd=V*s.rt,bd=V*V/(2*DR);
+  const zF1=zF0-V,zFend=zF1-fStop;
+  Q.forEach((c,k)=>{c.visible=!!s.q;c.position.set(2,0,zFend-2.2-3-2.2-k*5.6)});
+  while(zone.children.length)zone.remove(zone.children[0]);
+  const zf=-V-2.2;
+  box(3.4,.05,rd,M(0xe8c11d,{transparent:true,opacity:.7}),2,.06,zf-rd/2,zone);
+  box(3.4,.05,bd,M(0xe8761d,{transparent:true,opacity:.7}),2,.06,zf-rd-bd/2,zone);
+  zone.visible=false;
+  const avail=s.g+fStop,need=rd+bd;
+  document.getElementById('m').innerHTML='차간거리 <b>'+s.g+'m</b> (약 '+(s.g/V).toFixed(1)+'초) · 뒤차 반응 '+s.rt+'초<br>뒤차 정지거리 <b>'+need.toFixed(1)+'m</b> (반응 '+rd.toFixed(1)+' + 제동 '+bd.toFixed(1)+') vs 확보 거리 <b>'+avail.toFixed(1)+'m</b> (차간 + 앞차 제동 '+fStop.toFixed(1)+')<br>→ '+(avail>need?'<b style="color:#6ee7a0">충돌 없이 정지 가능</b>':'<b style="color:#ff8a80">정지거리 부족 → 추돌</b>');
+  document.getElementById('bar').style.display='none';
+  document.getElementById('desc').innerHTML='<b>'+s.n+'</b><br>'+s.d;
+  [...document.querySelectorAll('#sc button')].forEach((b,k)=>b.classList.toggle('on',k===i))}
+const scEl=document.getElementById('sc');
+SC.forEach((s,i)=>{const b=document.createElement('button');b.textContent=s.n;b.onclick=()=>reset(i);scEl.appendChild(b)});
+document.getElementById('rp').onclick=()=>reset(cur);
+[0,1,2].forEach(k=>document.getElementById('v'+k).onclick=()=>{view=k;[0,1,2].forEach(j=>document.getElementById('v'+j).classList.toggle('on',j===k))});
+document.getElementById('v0').classList.add('on');
+function showBar(a,b,la,lb,w){document.getElementById('bar').style.display='block';
+  const ea=document.getElementById('ba'),eb=document.getElementById('bb');ea.style.width=a+'%';eb.style.width=b+'%';ea.textContent=la;eb.textContent=lb;document.getElementById('why').textContent=w}
+function step(dt){const s=SC[cur],f=st.F,r=st.R;t+=dt;
+  if(!st.hit){
+    if(t>=1)f.v=Math.max(0,f.v-s.dF*dt);
+    if(t>=1+s.rt)r.v=Math.max(0,r.v-DR*dt);
+    f.z-=f.v*dt;r.z-=r.v*dt;
+    if(Math.abs(f.z-r.z)<4.4){st.hit=true;st.th=0;
+      const dv=Math.max(0,r.v-f.v)*.55;f.v+=dv;r.v-=dv;f.w=.12;r.w=-.15;
+      document.getElementById('flash').style.opacity=.8;
+      setTimeout(()=>{const q=s.rf;showBar(Math.max(q[0],0.1),q[1],q[0]>0?'앞차 10~20%':'앞차 0%','뒤차 '+(q[0]>0?'80~90%':'100%'),q[3])},900)}
+    if(!st.hit&&r.v===0&&f.v===0&&t>3&&!st.done){st.done=1;showBar(50,50,'충돌 없음','',s.q?'충분한 안전거리 덕분에 접촉이 없었습니다. 접촉이 없으면 과실비율 산정 대상이 아닙니다.':'')}
+  }else{st.th+=dt;for(const c of[f,r]){c.v=Math.max(0,c.v-6*dt);c.y+=c.w*dt;c.w*=Math.pow(.3,dt);
+      c.z-=Math.cos(c.y)*c.v*dt;c.x-=Math.sin(c.y)*c.v*dt}}
+  zone.visible=t>=1;
+  const bF=t>=1&&(st.hit||f.v>0),bR=t>=1+s.rt&&(st.hit||r.v>0);
+  for(const[c,on]of[[F,bF],[Rr,bR]]){c.userData.br.material.emissive.set(on?0xff2200:0x550000);c.userData.br.material.color.set(on?0xff3322:0xcc0000)}
+  const fl=document.getElementById('flash');fl.style.opacity=Math.max(0,fl.style.opacity-dt*2);
+  for(const[c,o]of[[F,f],[Rr,r]]){c.position.set(o.x,0,o.z);c.rotation.y=o.y}
+  if(!st.hit&&t>14)reset(cur)}
+function camUpdate(){const f=st.F,r=st.R,mx=(f.x+r.x)/2,mz=(f.z+r.z)/2,dz=Math.abs(f.z-r.z);
+  cam.up.set(0,1,0);
+  if(view===0){cam.position.set(mx+11+dz*.4,5+dz*.2,mz+10+dz*.5);cam.lookAt(mx,.8,mz-2)}
+  else if(view===1){cam.position.set(mx,28+dz,mz);cam.up.set(0,0,-1);cam.lookAt(mx,0,mz)}
+  else{cam.position.set(r.x,1.35,r.z-.3);cam.lookAt(r.x-Math.sin(r.y)*20,1.2,r.z-Math.cos(r.y)*20)}}
+let last=performance.now();reset(0);
+(function loop(n){requestAnimationFrame(loop);const dt=Math.min((n-last)/1000,.05);last=n;
+  if(!st.hit||st.th<6)step(dt);else reset(cur);
+  camUpdate();R.render(sc,cam)})(last);
+addEventListener('resize',()=>{R.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()});
+</script>
+</body>
+</html>
