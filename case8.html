@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>우회전 차량 vs 오토바이 사고 3D 시뮬레이션</title>
+<meta name="claude:search" content="교차로에서 우회전하려고 감속하는 자동차의 오른쪽 좁은 틈으로 뒤따르던 오토바이가 끼어들다 부딪히는 사고를 3D로 재현하는 시뮬레이션입니다. 깜빡이, 우측 간격, 인도 침범 여부에 따른 과실비율을 비교합니다. 도표 C22, 차45-2 블랙박스 재현 도구와 비슷합니다.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#10151c;--fg:#f2f5f8;--mut:#9fb0c0;--pn:rgba(16,21,28,.84);--ac:#4aa3ff;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;overflow:hidden}
+canvas{display:block;width:100%;height:100%}
+#ui{position:fixed;left:0;right:0;top:env(safe-area-inset-top,0px);padding:10px;display:flex;flex-direction:column;gap:8px;pointer-events:none}
+.row{display:flex;flex-wrap:wrap;gap:6px;pointer-events:auto}
+button{background:var(--pn);color:var(--fg);border:1px solid #33414f;border-radius:8px;padding:8px 10px;font-size:13px;cursor:pointer}
+button.on{background:var(--ac);color:#04111f;border-color:var(--ac);font-weight:700}
+#info{position:fixed;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom,0px));background:var(--pn);border:1px solid #33414f;border-radius:12px;padding:12px 14px;max-width:620px;font-size:13px;line-height:1.5}
+#info b{font-size:14px}
+.leg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 0}
+.leg span{margin-right:10px}
+#bar{display:none;margin-top:8px}
+#bar .t{display:flex;height:22px;border-radius:6px;overflow:hidden;font-size:12px;font-weight:700}
+#bar .t div{display:flex;align-items:center;justify-content:center;color:#fff;transition:width .8s;white-space:nowrap}
+#flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="ui">
+  <div class="row" id="sc"></div>
+  <div class="row"><button id="rp">▶ 다시 재생</button><button id="v0">현장 시점</button><button id="v1">탑뷰</button><button id="v2">오토바이 시점</button></div>
+</div>
+<div id="info">
+  <div class="leg"><span><i style="background:#2f7bff"></i>A: 오토바이 (직진)</span><span><i style="background:#e5392e"></i>B: 자동차 (우회전)</span><span><i style="background:#3ddc84"></i>우측 틈</span></div>
+  <div id="desc" style="margin-top:6px"></div>
+  <div id="bar"><div class="t"><div id="ba" style="background:#2f7bff"></div><div id="bb" style="background:#e5392e"></div></div><div id="why" style="margin-top:6px;color:var(--mut)"></div></div>
+</div>
+<div id="flash"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// 도로: 북행 차로 x 0~4.8 (오른쪽 경계선 x=4.8), 그 바깥은 인도(턱 0.15m)
+const SC=[
+ {n:'① 기본 90:10',xB:3.0,p0:7,xA:4.35,xC:3.35,sig:1,a:90,b:10,la:'오토바이 90%',lb:'자동차 10%',
+  d:'자동차는 깜빡이를 켜고 우측으로 붙어 감속하지만, 오토바이가 남은 좁은 틈으로 끼어들어 직진하다 부딪힙니다.',w:'기본 과실: 좁은 틈으로 무리하게 끼어든 오토바이 90 : 자동차 10 (도표 C22 / 차45-2)'},
+ {n:'② 깜빡이 미점등 80:20',xB:3.0,p0:7,xA:4.35,xC:3.35,sig:0,a:80,b:20,la:'오토바이 80%',lb:'자동차 20%',
+  d:'자동차가 우회전 깜빡이를 미리 켜지 않고 감속 후 우회전합니다.',w:'우회전 신호 미점등 → 자동차 +10% → 오토바이 80 : 자동차 20'},
+ {n:'③ 우측 틈 열고 급우회전',xB:1.8,p0:4.5,xA:3.7,xC:2.8,sig:1,a:75,b:25,la:'오토바이 70~80%',lb:'자동차 20~30%',
+  d:'자동차가 우측 가장자리로 붙지 않아 오토바이가 들어갈 넓은 틈을 열어 둔 채 급하게 우회전합니다.',w:'우측으로 충분히 붙지 않고 급우회전 → 자동차 +10~20% → 오토바이 70~80 : 자동차 20~30 (막대는 중간값)'},
+ {n:'④ 미점등 + 틈 열고 급우회전',xB:1.8,p0:4.5,xA:3.7,xC:2.8,sig:0,a:65,b:35,la:'오토바이 60~70%',lb:'자동차 30~40%',
+  d:'깜빡이도 켜지 않고, 우측으로 붙지도 않은 채 급우회전합니다.',w:'미점등 +10% 및 우측 틈 +10~20% 중첩 → 자동차 30~40% (막대는 중간값)'},
+ {n:'⑤ 인도 침범 100:0',xB:3.0,p0:7,xA:5.4,xC:4.4,sig:1,a:100,b:0,la:'오토바이 100%',lb:'자동차 0%',
+  d:'오토바이가 도로와 인도 경계선 밖(인도 턱 위)으로 올라와 직진하다 우회전하는 자동차와 부딪힙니다.',w:'도로 경계선 밖 침범 → 오토바이 +10% → 오토바이 100 : 자동차 0'}
+];
+const R=new THREE.WebGLRenderer({antialias:true});R.setPixelRatio(Math.min(devicePixelRatio,2));R.setSize(innerWidth,innerHeight);document.body.prepend(R.domElement);
+const sc=new THREE.Scene();sc.background=new THREE.Color(0x9cc9ee);sc.fog=new THREE.Fog(0x9cc9ee,80,300);
+const cam=new THREE.PerspectiveCamera(55,innerWidth/innerHeight,.1,500);
+sc.add(new THREE.HemisphereLight(0xffffff,0x667788,.95));
+const sun=new THREE.DirectionalLight(0xffffff,.7);sun.position.set(20,50,20);sc.add(sun);
+const M=(c,o)=>new THREE.MeshLambertMaterial(Object.assign({color:c},o||{}));
+function box(w,h,d,m,x,y,z,p){const o=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);o.position.set(x,y,z);(p||sc).add(o);return o}
+box(500,.1,500,M(0x7d8a74),0,-.1,0);
+box(9.6,.1,400,M(0x33373d),0,0,0);box(400,.1,9.6,M(0x33373d),0,0,0);
+for(const s of[-1,1]){
+  for(const t3 of[-1,1]){box(.2,.12,190,M(0xffffff),s*4.8,.02,t3*99.8);box(190,.12,.2,M(0xffffff),t3*99.8,.02,s*4.8)}
+  box(.12,.12,190,M(0xe0b400),.1*s,.03,s*99.8);box(190,.12,.12,M(0xe0b400),s*99.8,.03,.1*s);
+  for(const t2 of[-1,1]){box(4.2,.15,190,M(0xcfcfc8),s*6.9,.075,t2*99.8);box(190,.15,4.2,M(0xcfcfc8),t2*99.8,.075,s*6.9);}
+  for(const t2 of[-1,1])box(8,.15,8,M(0xcfcfc8),s*8.8,.075,t2*8.8)}
+for(let i=0;i<7;i++){box(.5,.12,2.4,M(0xffffff),.7+i*1.2,.03,8.4);}
+box(4.8,.12,.4,M(0xffffff),2.4,.03,6.4);
+for(const sx of[-1,1])for(const sz of[-1,1])box(14,6+(sx+sz+2)*1.5,14,M(0xc9b8a0),sx*24,3+(sx+sz+2)*.75,sz*24);
+function car(col){const g=new THREE.Group();
+  box(1.8,.6,4.4,M(col),0,.65,0,g);box(1.5,.55,2.2,M(0x1d2b3a),0,1.2,.2,g);box(1.52,.12,2.22,M(col),0,1.5,.2,g);
+  for(const x of[-.9,.9])for(const z of[-1.4,1.4]){const w=new THREE.Mesh(new THREE.CylinderGeometry(.35,.35,.25,14),M(0x111111));w.rotation.z=Math.PI/2;w.position.set(x,.35,z);g.add(w)}
+  box(1.5,.2,.05,M(0xffffcc,{emissive:0x888844}),0,.7,-2.21,g);
+  g.userData.br=box(1.5,.2,.05,M(0xcc0000,{emissive:0x550000}),0,.75,2.21,g);
+  g.userData.bl=[-2.2,2.2].map(z=>box(.3,.2,.08,M(0x553300),.75,.7,z,g));
+  g.userData.gap=box(1,.03,6,M(0x3ddc84,{transparent:true,opacity:.55}),1.4,.04,0,g);
+  sc.add(g);return g}
+function moto(){const g=new THREE.Group(),r=new THREE.Group();g.add(r);
+  for(const z of[-.7,.7]){const w=new THREE.Mesh(new THREE.CylinderGeometry(.33,.33,.14,14),M(0x111111));w.rotation.z=Math.PI/2;w.position.set(0,.33,z);r.add(w)}
+  box(.3,.4,1.3,M(0x2f7bff),0,.65,0,r);box(.28,.12,.7,M(0x222222),0,.9,.35,r);box(.5,.7,.35,M(0xff8a2a),0,1.25,.15,r);
+  const h=new THREE.Mesh(new THREE.SphereGeometry(.2,12,10),M(0xffffff));h.position.set(0,1.75,.1);r.add(h);
+  box(.14,.14,.06,M(0xffffcc,{emissive:0xaaaa55}),0,.85,-.72,r);box(.7,.06,.06,M(0x333333),0,1.0,-.45,r);
+  r.rotation.order='ZYX';sc.add(g);g.userData.r=r;return g}
+const CB=car(0xe5392e),CA=moto();
+function Path(st,items){const P=[st.slice()];let c=st;
+  for(const it of items){if(it.c){for(let k=1;k<=30;k++){const u=k/30,a=(1-u)*(1-u),b=2*u*(1-u),e=u*u;P.push([a*c[0]+b*it.c[0]+e*it.to[0],a*c[1]+b*it.c[1]+e*it.to[1]])}}
+    else{const n=Math.max(1,Math.round(Math.hypot(it.to[0]-c[0],it.to[1]-c[1])));for(let k=1;k<=n;k++){const u=k/n;P.push([c[0]+(it.to[0]-c[0])*u,c[1]+(it.to[1]-c[1])*u])}}c=it.to}
+  const cum=[0];for(let i=1;i<P.length;i++)cum.push(cum[i-1]+Math.hypot(P[i][0]-P[i-1][0],P[i][1]-P[i-1][1]));
+  return{P,cum,at(s){s=Math.min(Math.max(s,0),cum[cum.length-1]-.01);let i=0,h=cum.length-2;while(i<h){const m=(i+h+1)>>1;if(cum[m]<=s)i=m;else h=m-1}
+    const u=(s-cum[i])/(cum[i+1]-cum[i]),a=P[i],b=P[i+1],d=Math.hypot(b[0]-a[0],b[1]-a[1]);return{x:a[0]+(b[0]-a[0])*u,z:a[1]+(b[1]-a[1])*u,dx:(b[0]-a[0])/d,dz:(b[1]-a[1])/d}}}}
+let st={},cur=0,view=0,t=0;
+const sm=u=>{u=Math.min(Math.max(u,0),1);return u*u*(3-2*u)};
+const yawOf=(dx,dz)=>Math.atan2(-dx,-dz);
+const circ=(o,ks)=>{const fx=-Math.sin(o.y),fz=-Math.cos(o.y);return ks.map(k=>[o.x+fx*k,o.z+fz*k])};
+const VA=14,VB=6,TC=4;
+function reset(i){cur=i;const s=SC[i];t=0;
+  const p=Path([s.xB,100],[{to:[s.xB,s.p0]},{c:[s.xB,2],to:[8,2]},{to:[100,2]}]);
+  const ic=p.P.findIndex((q,k)=>k>0&&q[0]>=s.xC&&q[1]<s.p0);
+  const sC=p.cum[ic],zC=p.P[ic][1];
+  st={p,s0B:sC-VB*TC,zC,hit:false,th:0,A:{x:s.xB,z:zC+VA*TC,y:0,roll:0},B:{x:s.xB,z:100,y:0}};
+  CB.userData.gap.scale.x=4.8-(s.xB+.9);CB.userData.gap.position.x=.9+(4.8-(s.xB+.9))/2;
+  document.getElementById('bar').style.display='none';
+  document.getElementById('desc').innerHTML='<b>'+s.n+'</b><br>'+s.d+'<br><span style="color:var(--mut)">자동차 우측 틈 '+(4.8-s.xB-.9).toFixed(1)+'m (오토바이 폭 0.8m) · 오토바이 '+Math.round(VA*3.6)+'km/h · 자동차 '+Math.round(VB*3.6)+'km/h</span>';
+  [...document.querySelectorAll('#sc button')].forEach((b,k)=>b.classList.toggle('on',k===i))}
+const scEl=document.getElementById('sc');
+SC.forEach((s,i)=>{const b=document.createElement('button');b.textContent=s.n;b.onclick=()=>reset(i);scEl.appendChild(b)});
+document.getElementById('rp').onclick=()=>reset(cur);
+[0,1,2].forEach(k=>document.getElementById('v'+k).onclick=()=>{view=k;[0,1,2].forEach(j=>document.getElementById('v'+j).classList.toggle('on',j===k))});
+document.getElementById('v0').classList.add('on');
+function step(dt){const s=SC[cur];t+=dt;let a=st.A,b=st.B;
+  if(!st.hit){
+    const pa=Object.assign({},a),pb=Object.assign({},b);
+    const q=st.p.at(st.s0B+VB*t);b.x=q.x;b.z=q.z;b.y=yawOf(q.dx,q.dz);
+    const ts=TC-2,u=sm((t-ts)/.9);a.x=s.xB+(s.xA-s.xB)*u;a.z=st.zC+VA*(TC-t);
+    const vx=(s.xA-s.xB)*(sm((t-ts+.01)/.9)-u)/.01/.9*0+(a.x-pa.x)/Math.max(dt,.001);
+    a.y=-Math.atan2(vx,VA);a.h=.15*sm((a.x-4.6)/.4);
+    a.vx=(a.x-pa.x)/Math.max(dt,.001);a.vz=(a.z-pa.z)/Math.max(dt,.001);b.vx=(b.x-pb.x)/Math.max(dt,.001);b.vz=(b.z-pb.z)/Math.max(dt,.001);
+    let hit=false;for(const p of circ(a,[-.6,.6]))for(const c of circ(b,[-1.4,0,1.4]))if(Math.hypot(p[0]-c[0],p[1]-c[1])<1.3)hit=true;
+    if(hit&&t>.5){st.hit=true;st.th=0;const ovx=a.vx,ovz=a.vz;
+      a.vx=a.vx*.35+b.vx*.5;a.vz=a.vz*.35+b.vz*.5;b.vx*=.6;b.vz*=.6;a.w=1.4;b.w=-.25;
+      document.getElementById('flash').style.opacity=.8;
+      setTimeout(()=>{document.getElementById('bar').style.display='block';
+        document.getElementById('ba').style.width=Math.max(s.a,10)+'%';document.getElementById('bb').style.width=Math.max(s.b,10)+'%';
+        document.getElementById('ba').textContent=s.la;document.getElementById('bb').textContent=s.lb;
+        if(s.b===0)document.getElementById('bb').style.width='12%';
+        document.getElementById('why').textContent=s.w},900)}
+  }else{st.th+=dt;for(const c of[a,b]){const k=Math.pow(.3,dt);c.vx*=k;c.vz*=k;c.x+=c.vx*dt;c.z+=c.vz*dt;c.y+=c.w*dt;c.w*=Math.pow(.3,dt)}
+    a.roll+=(1.45-a.roll)*Math.min(1,dt*6);a.h=Math.max(a.h*.99,0)}
+  CA.position.set(a.x,a.h||0,a.z);CA.rotation.y=a.y;CA.userData.r.rotation.z=a.roll;
+  CB.position.set(b.x,0,b.z);CB.rotation.y=b.y;
+  const on=s.sig&&!st.hit&&Math.floor(t*3)%2===0;
+  CB.userData.bl.forEach(m=>{m.material.color.set(on?0xffa500:0x553300);m.material.emissive.set(on?0xff8800:0x000000)});
+  CB.userData.gap.visible=!st.hit&&b.x<s.xB+.05;
+  const br=st.hit;CB.userData.br.material.color.set(br?0xff3322:0xcc0000);CB.userData.br.material.emissive.set(br?0xff2200:0x550000);
+  const f=document.getElementById('flash');f.style.opacity=Math.max(0,f.style.opacity-dt*2);
+  if(!st.hit&&t>8)reset(cur)}
+function camUpdate(){const a=st.A,b=st.B;cam.up.set(0,1,0);
+  if(view===0){cam.position.set(13,9,19);cam.lookAt(4,0,4)}
+  else if(view===1){cam.position.set(4,34,6);cam.up.set(0,0,-1);cam.lookAt(4,0,5)}
+  else{const fx=-Math.sin(a.y),fz=-Math.cos(a.y);cam.position.set(a.x+fx*.2,1.7,a.z+fz*.2);cam.lookAt(a.x+fx*20,1.4,a.z+fz*20)}}
+let last=performance.now();reset(0);step(.001);
+(function loop(n){requestAnimationFrame(loop);const dt=Math.min((n-last)/1000,.05);last=n;
+  if(!st.hit||st.th<6)step(dt);else reset(cur);
+  camUpdate();R.render(sc,cam)})(last);
+addEventListener('resize',()=>{R.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()});
+</script>
+</body>
+</html>
