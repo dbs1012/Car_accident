@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>횡단보도 신호위반 오토바이 vs 자동차 사고 3D 시뮬레이션</title>
+<meta name="claude:search" content="배달 오토바이가 보행자 신호가 적색인 횡단보도로 진입해 건너다 녹색 신호에 직진하던 자동차와 부딪히는 사고(차53-1)를 3D로 재현하는 시뮬레이션입니다. 신호위반으로 오토바이 100% 일방과실이 적용되는 이유를 보여줍니다. 블랙박스 영상 재현 도구와 비슷합니다.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#10151c;--fg:#f2f5f8;--mut:#9fb0c0;--pn:rgba(16,21,28,.84);--ac:#4aa3ff;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;overflow:hidden}
+canvas{display:block;width:100%;height:100%}
+#ui{position:fixed;left:0;right:0;top:env(safe-area-inset-top,0px);padding:10px;display:flex;flex-direction:column;gap:8px;pointer-events:none}
+.row{display:flex;flex-wrap:wrap;gap:6px;pointer-events:auto}
+button{background:var(--pn);color:var(--fg);border:1px solid #33414f;border-radius:8px;padding:8px 10px;font-size:13px;cursor:pointer}
+button.on{background:var(--ac);color:#04111f;border-color:var(--ac);font-weight:700}
+#info{position:fixed;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom,0px));background:var(--pn);border:1px solid #33414f;border-radius:12px;padding:12px 14px;max-width:620px;font-size:13px;line-height:1.5}
+#info b{font-size:14px}
+.leg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 0}
+.leg span{margin-right:10px;white-space:nowrap}
+#bar{display:none;margin-top:8px}
+#bar .t{display:flex;height:22px;border-radius:6px;overflow:hidden;font-size:12px;font-weight:700}
+#bar .t div{display:flex;align-items:center;justify-content:center;color:#fff;transition:width .8s;white-space:nowrap}
+#flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="ui">
+  <div class="row" id="sc"></div>
+  <div class="row"><button id="rp">▶ 다시 재생</button><button id="v0">추격 시점</button><button id="v1">탑뷰</button><button id="v2">오토바이 시점</button></div>
+</div>
+<div id="info">
+  <div class="leg"><span><i style="background:#2f7bff"></i>A: 배달 오토바이 (횡단보도 진입)</span><span><i style="background:#e5392e"></i>B: 자동차 (녹색 신호 직진)</span><span><i style="background:#22c55e"></i>차량 신호 녹색</span><span><i style="background:#ff3b30;border:1px solid #fff"></i>보행자 신호 적색</span></div>
+  <div id="desc" style="margin-top:6px"></div>
+  <div id="bar"><div class="t"><div id="ba" style="background:#2f7bff"></div><div id="bb" style="background:#e5392e"></div></div><div id="why" style="margin-top:6px;color:var(--mut)"></div></div>
+</div>
+<div id="flash"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const HP=Math.PI/2;
+const SC=[
+ {n:'① 보행자 신호 적색 진입 100:0',va:6,vb:11,a:100,b:0,la:'오토바이 100%',lb:'자동차 0%',
+  note:'차량 신호 녹색 · 보행자 신호 적색',
+  d:'배달 오토바이 A가 신호를 줄이려고 보행자 신호가 적색인 횡단보도에 진입해 건너다가, 녹색 신호에 따라 정상 직진하던 B 자동차와 부딪힙니다. (도표 차53-1)',
+  w:'보행자 신호 적색에서 횡단보도에 진입한 것은 명백한 신호위반 → 이륜차 보호 감산 없이 오토바이 100 : 자동차 0 일방과실',
+  bf:t=>({x:2,z:-20-11*t,y:0}),af:t=>({x:23-6*t,z:-60,y:HP})}
+];
+const RN=new THREE.WebGLRenderer({antialias:true});RN.setPixelRatio(Math.min(devicePixelRatio,2));RN.setSize(innerWidth,innerHeight);document.body.prepend(RN.domElement);
+const sc=new THREE.Scene();sc.background=new THREE.Color(0x9cc9ee);sc.fog=new THREE.Fog(0x9cc9ee,60,260);
+const cam=new THREE.PerspectiveCamera(55,innerWidth/innerHeight,.1,500);
+sc.add(new THREE.HemisphereLight(0xffffff,0x667788,.95));
+const sun=new THREE.DirectionalLight(0xffffff,.7);sun.position.set(20,50,20);sc.add(sun);
+const M=(c,o)=>new THREE.MeshLambertMaterial(Object.assign({color:c},o||{}));
+function box(w,h,d,m,x,y,z,p){const o=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);o.position.set(x,y,z);(p||sc).add(o);return o}
+function strip(xa,xb,za,zb,c){return box(Math.abs(xb-xa),.12,Math.abs(zb-za),M(c),(xa+xb)/2,.03,(za+zb)/2)}
+
+/* ---- 도로: 2차로 직선 도로 + 횡단보도(z=-60) ---- */
+const ZC=-60;
+box(400,.1,700,M(0x6f8f62),0,-.1,-120);
+box(8,.1,600,M(0x33373d),0,0,-120);
+for(const s of[-1,1])box(5,.1,600,M(0xb8b8b0),s*6.5,.005,-120);     // 인도 (도로와 같은 높이)
+box(16,.1,3.6,M(0xb8b8b0),17,.005,ZC);                              // 오른쪽 인도로 이어지는 진입로
+strip(-.06,.06,-300,60,0xf2c230);
+strip(-3.7,-3.55,-300,60,0xffffff);strip(3.55,3.7,-300,60,0xffffff);
+for(let x=-3.6;x<=3.7;x+=.9)box(.5,.12,3.6,M(0xffffff),x,.04,ZC);    // 횡단보도
+strip(0,4,-56.8,-56.4,0xffffff);                                    // B 진행 방향 정지선
+for(let z=60;z>-300;z-=20)for(const s of[-1,1]){if(Math.abs(z-ZC)<=5)continue;
+  box(.2,3.2,.2,M(0x888888),s*8.5,1.6,z);box(.3,.3,.3,M(0xffe9a0),s*8.5,3.3,z)}
+
+/* ---- 신호등 ---- */
+box(.2,4.8,.2,M(0x555555),5.4,2.4,-64);box(.55,1.5,.45,M(0x1b1e22),5.4,4.5,-64);  // 차량 신호 (B가 보는 방향)
+box(.3,.3,.05,M(0x330000),5.4,5.05,-63.76);box(.3,.3,.05,M(0x332800),5.4,4.5,-63.76);
+box(.3,.3,.05,M(0x22c55e,{emissive:0x16a34a}),5.4,3.95,-63.76);                  // 녹색 점등
+for(const x of[4.7,-4.7]){box(.14,2.2,.14,M(0x555555),x,1.1,-57.6);                // 보행자 신호 (적색)
+  box(.5,.6,.2,M(0x1b1e22),x,2.4,-57.6);box(.3,.3,.05,M(0xff3b30,{emissive:0xcc1a10}),x,2.5,-57.48)}
+
+/* ---- 차량 모델 ---- */
+function car(col){const g=new THREE.Group();
+  box(1.8,.6,4.4,M(col),0,.65,0,g);box(1.5,.55,2.2,M(0x1d2b3a),0,1.2,.2,g);box(1.52,.12,2.22,M(col),0,1.5,.2,g);
+  for(const x of[-.9,.9])for(const z of[-1.4,1.4]){const w=new THREE.Mesh(new THREE.CylinderGeometry(.35,.35,.25,14),M(0x111111));w.rotation.z=Math.PI/2;w.position.set(x,.35,z);g.add(w)}
+  box(1.5,.2,.05,M(0xffffcc,{emissive:0x888844}),0,.7,-2.21,g);
+  g.userData.br=box(1.5,.2,.05,M(0xcc0000,{emissive:0x550000}),0,.75,2.21,g);
+  sc.add(g);return g}
+function moto(){const g=new THREE.Group(),r=new THREE.Group();g.add(r);
+  for(const z of[-.7,.7]){const w=new THREE.Mesh(new THREE.CylinderGeometry(.33,.33,.14,14),M(0x111111));w.rotation.z=Math.PI/2;w.position.set(0,.33,z);r.add(w)}
+  box(.3,.4,1.3,M(0x2f7bff),0,.65,0,r);box(.28,.12,.7,M(0x222222),0,.9,.35,r);box(.5,.7,.35,M(0xff8a2a),0,1.25,.15,r);
+  box(.5,.5,.5,M(0x19c2b4),0,1.1,.75,r);                              // 배달 가방
+  const h=new THREE.Mesh(new THREE.SphereGeometry(.2,12,10),M(0xffffff));h.position.set(0,1.75,.1);r.add(h);
+  box(.14,.14,.06,M(0xffffcc,{emissive:0xaaaa55}),0,.85,-.72,r);box(.7,.06,.06,M(0x333333),0,1.0,-.45,r);
+  sc.add(g);g.userData.r=r;return g}
+const CB=car(0xe5392e),CA=moto();
+
+/* ---- 시뮬레이션 ---- */
+let st={},cur=0,view=0,t=0;
+const circ=(o,ks)=>{const fx=-Math.sin(o.y),fz=-Math.cos(o.y);return ks.map(k=>[o.x+fx*k,o.z+fz*k])};
+function reset(i){cur=i;const s=SC[i];t=0;
+  const pa=s.af(0),pb=s.bf(0);
+  st={hit:false,th:0,A:{x:pa.x,z:pa.z,y:pa.y,roll:0,vx:0,vz:0,w:0},B:{x:pb.x,z:pb.z,y:pb.y,vx:0,vz:0,w:0}};
+  document.getElementById('bar').style.display='none';
+  document.getElementById('desc').innerHTML='<b>'+s.n+'</b><br>'+s.d+'<br><span style="color:var(--mut)">오토바이 '+Math.round(s.va*3.6)+'km/h · 자동차 '+Math.round(s.vb*3.6)+'km/h · '+s.note+'</span>';
+  [...document.querySelectorAll('#sc button')].forEach((b,k)=>b.classList.toggle('on',k===i))}
+const scEl=document.getElementById('sc');
+SC.forEach((s,i)=>{const b=document.createElement('button');b.textContent=s.n;b.onclick=()=>reset(i);scEl.appendChild(b)});
+document.getElementById('rp').onclick=()=>reset(cur);
+[0,1,2].forEach(k=>document.getElementById('v'+k).onclick=()=>{view=k;[0,1,2].forEach(j=>document.getElementById('v'+j).classList.toggle('on',j===k))});
+document.getElementById('v0').classList.add('on');
+function step(dt){const s=SC[cur];t+=dt;const a=st.A,b=st.B;
+  if(!st.hit){
+    const pa=s.af(t),pb=s.bf(t);
+    a.x=pa.x;a.z=pa.z;a.y=pa.y;b.x=pb.x;b.z=pb.z;b.y=pb.y;
+    let hit=false;for(const p of circ(a,[-.6,.6]))for(const c of circ(b,[-1.4,0,1.4]))if(Math.hypot(p[0]-c[0],p[1]-c[1])<1.3)hit=true;
+    if(hit&&t>.5){st.hit=true;st.th=0;
+      const e=.02,qa=s.af(t+e),qb=s.bf(t+e);
+      const avx=(qa.x-pa.x)/e,avz=(qa.z-pa.z)/e,bvx=(qb.x-pb.x)/e,bvz=(qb.z-pb.z)/e;
+      a.vx=avx*.3+bvx*.5;a.vz=avz*.3+bvz*.6;b.vx=bvx*.5;b.vz=bvz*.6;a.w=-.6;b.w=.25;
+      document.getElementById('flash').style.opacity=.8;
+      setTimeout(()=>{document.getElementById('bar').style.display='block';
+        document.getElementById('ba').style.width=Math.max(s.a,14)+'%';document.getElementById('bb').style.width=Math.max(s.b,14)+'%';
+        document.getElementById('ba').textContent=s.la;document.getElementById('bb').textContent=s.lb;
+        document.getElementById('why').textContent=s.w},900)}
+  }else{st.th+=dt;for(const c of[a,b]){const k=Math.pow(.3,dt);c.vx*=k;c.vz*=k;c.x+=c.vx*dt;c.z+=c.vz*dt;c.y+=c.w*dt;c.w*=Math.pow(.3,dt)}
+    a.roll+=(-1.45-a.roll)*Math.min(1,dt*6)}
+  CA.position.set(a.x,0,a.z);CA.rotation.y=a.y;CA.userData.r.rotation.z=a.roll;
+  CB.position.set(b.x,0,b.z);CB.rotation.y=b.y;
+  CB.userData.br.material.color.set(st.hit?0xff3322:0xcc0000);CB.userData.br.material.emissive.set(st.hit?0xff2200:0x550000);
+  const f=document.getElementById('flash');f.style.opacity=Math.max(0,f.style.opacity-dt*2);
+  if(!st.hit&&t>8)reset(cur)}
+function camUpdate(){const a=st.A,b=st.B;cam.up.set(0,1,0);
+  if(view===0){const cz=Math.max(b.z+13,-44);cam.position.set(8,4,cz);cam.lookAt(.5,.8,cz-20)}
+  else if(view===1){cam.position.set(0,40,-56);cam.up.set(0,0,-1);cam.lookAt(0,0,-56)}
+  else{const fx=-Math.sin(a.y),fz=-Math.cos(a.y);cam.position.set(a.x+fx*.2,1.7,a.z+fz*.2);cam.lookAt(a.x+fx*20,1.4,a.z+fz*20)}}
+let last=performance.now();reset(0);step(.001);
+(function loop(n){requestAnimationFrame(loop);const dt=Math.min((n-last)/1000,.05);last=n;
+  if(!st.hit||st.th<6)step(dt);else reset(cur);
+  camUpdate();RN.render(sc,cam)})(last);
+addEventListener('resize',()=>{RN.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()});
+</script>
+</body>
+</html>
