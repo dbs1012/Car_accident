@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>차선 변경 사고 3D 시뮬레이션</title>
+<meta name="claude:search" content="편도 다차로 도로에서 차선 변경(끼어들기) 사고를 3D로 재현하는 시뮬레이션입니다. 시나리오를 고르면 파란 직진차와 빨간 진로변경차가 충돌하는 과정을 보고 과실비율을 확인합니다. 차량 사고 과실비율 도표 차43-2 같은 블랙박스 영상 재현 도구에 가깝습니다.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#10151c;--fg:#f2f5f8;--mut:#9fb0c0;--pn:rgba(16,21,28,.82);--ac:#4aa3ff;--rd:#ff5a4f;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#10151c}}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;overflow:hidden}
+canvas{display:block;width:100%;height:100%}
+#ui{position:fixed;left:0;right:0;top:env(safe-area-inset-top,0px);padding:10px;display:flex;flex-direction:column;gap:8px;pointer-events:none}
+.row{display:flex;flex-wrap:wrap;gap:6px;pointer-events:auto}
+button{background:var(--pn);color:var(--fg);border:1px solid #33414f;border-radius:8px;padding:8px 10px;font-size:13px;cursor:pointer}
+button.on{background:var(--ac);color:#04111f;border-color:var(--ac);font-weight:700}
+#info{position:fixed;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom,0px));background:var(--pn);border:1px solid #33414f;border-radius:12px;padding:12px 14px;max-width:560px;font-size:13px;line-height:1.5}
+#info b{font-size:14px}
+.leg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 8px}
+#bar{display:none;margin-top:8px}
+#bar .t{display:flex;height:22px;border-radius:6px;overflow:hidden;font-size:12px;font-weight:700}
+#bar .t div{display:flex;align-items:center;justify-content:center;color:#fff;transition:width .8s}
+#flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="ui">
+  <div class="row" id="sc"></div>
+  <div class="row"><button id="rp">▶ 다시 재생</button><button id="v0">추격 시점</button><button id="v1">탑뷰</button><button id="v2">A차량 블랙박스</button></div>
+</div>
+<div id="info">
+  <div class="leg"><i style="background:#2f7bff"></i>A: 2차로 직진(후행) <i style="background:#e5392e"></i>B: 1차로 → 2차로 진로변경(선행)</div>
+  <div id="desc" style="margin-top:6px"></div>
+  <div id="bar"><div class="t"><div id="ba" style="background:#2f7bff"></div><div id="bb" style="background:#e5392e"></div></div><div id="why" style="margin-top:6px;color:var(--mut)"></div></div>
+</div>
+<div id="flash"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const SC=[
+ {n:'① 기본 30:70',gap:20,dur:2.5,sig:0,solid:false,a:30,b:70,d:'점선 구간, 방향지시등 정상 점등. 직진 우선 + 후행 차량의 전방주시 의무가 함께 반영됩니다.',w:'기본 과실: 직진 우선 원칙(B에 큰 책임), 전방주시 의무(A에 일부 책임)'},
+ {n:'② 신호 미점등 20:80',gap:20,dur:2.5,sig:null,solid:false,a:20,b:80,d:'B가 방향지시등을 켜지 않고 변경합니다.',w:'기본 30:70에서 B에 +10% 가산 (신호 미점등/늦은 점등)'},
+ {n:'③ 실선 변경 10:90',gap:20,dur:2.5,sig:null,solid:true,a:10,b:90,d:'B가 실선 구간에서, 신호 없이 변경합니다.',w:'20:80에서 B에 +20% 추가 가산 (실선 구간 진로변경 위반)'},
+ {n:'④ 급끼어들기 0:100',gap:15,dur:1.5,sig:1.5,solid:false,a:0,b:100,d:'피할 수 없는 초근접 거리에서 B가 급격히 끼어듭니다.',w:'A가 도저히 피할 수 없는 상황 → B 일방과실도 가능'}
+];
+const R=new THREE.WebGLRenderer({antialias:true});R.setPixelRatio(Math.min(devicePixelRatio,2));R.setSize(innerWidth,innerHeight);document.body.prepend(R.domElement);
+const sc=new THREE.Scene();sc.background=new THREE.Color(0x9cc9ee);sc.fog=new THREE.Fog(0x9cc9ee,60,260);
+const cam=new THREE.PerspectiveCamera(55,innerWidth/innerHeight,.1,500);
+sc.add(new THREE.HemisphereLight(0xffffff,0x557744,.9));
+const sun=new THREE.DirectionalLight(0xffffff,.8);sun.position.set(30,50,20);sc.add(sun);
+const M=(c,o)=>new THREE.MeshLambertMaterial(Object.assign({color:c},o||{}));
+function box(w,h,d,m,x,y,z,p){const o=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);o.position.set(x,y,z);(p||sc).add(o);return o}
+// 도로
+box(200,.1,500,M(0x4f9a4a),0,-.1,-160);
+box(8.4,.1,500,M(0x33373d),0,0,-160);
+box(.2,.12,500,M(0xffffff),-4,.02,-160);box(.2,.12,500,M(0xffffff),4,.02,-160);
+for(let z=40;z>-360;z-=20){for(const s of[-1,1]){box(.2,3.2,.2,M(0x888888),s*5.5,1.6,z);box(.3,.3,.3,M(0xffe9a0),s*5.5,3.3,z)}
+  box(2,.05,2,M(0xcfd6dd),-9,.01,z+7);}
+const dash=new THREE.Group();sc.add(dash);
+function lines(solid){while(dash.children.length)dash.remove(dash.children[0]);
+  for(let z=40;z>-360;z-=8){const inSolid=solid&&z<-5&&z>-95;
+    if(inSolid){if(z%8===0&&z===40-8*Math.round(45/8)){} continue}
+    box(.2,.12,3,M(0xffffff),0,.02,z,dash)}
+  if(solid)box(.25,.12,92,M(0xffffff),0,.03,-50,dash)}
+// 차량
+function car(col,blink){const g=new THREE.Group();
+  box(1.8,.6,4.4,M(col),0,.65,0,g);box(1.5,.55,2.2,M(0x1d2b3a),0,1.2,.2,g);box(1.52,.45,2.22,M(col),0,1.55,.2,g).scale.y=.25;
+  for(const x of[-.9,.9])for(const z of[-1.4,1.4]){const w=new THREE.Mesh(new THREE.CylinderGeometry(.35,.35,.25,14),M(0x111111));w.rotation.z=Math.PI/2;w.position.set(x,.35,z);g.add(w)}
+  box(1.5,.2,.05,M(0xffffcc,{emissive:0x888844}),0,.7,-2.21,g);box(1.5,.2,.05,M(0xcc0000,{emissive:0x550000}),0,.75,2.21,g);
+  const bl=[];if(blink)for(const z of[-2.2,2.2]){const b=box(.3,.2,.08,M(0x553300),.75,.7,z,g);bl.push(b)}
+  g.userData.bl=bl;sc.add(g);return g}
+const A=car(0x2f7bff),B=car(0xe5392e,true);
+let st={},cur=0,view=0,t=0;
+const sm=u=>u*u*(3-2*u);
+function reset(i){cur=i;const s=SC[i];lines(s.solid);t=0;
+  st={A:{x:2,z:0,v:20,y:0,w:0},B:{x:-2,z:-s.gap,v:14,y:0,w:0},hit:false,th:0};
+  document.getElementById('bar').style.display='none';
+  document.getElementById('desc').innerHTML='<b>'+s.n+'</b><br>'+s.d;
+  [...document.querySelectorAll('#sc button')].forEach((b,k)=>b.classList.toggle('on',k===i))}
+const scEl=document.getElementById('sc');
+SC.forEach((s,i)=>{const b=document.createElement('button');b.textContent=s.n;b.onclick=()=>reset(i);scEl.appendChild(b)});
+document.getElementById('rp').onclick=()=>reset(cur);
+[0,1,2].forEach(k=>document.getElementById('v'+k).onclick=()=>{view=k;[0,1,2].forEach(j=>document.getElementById('v'+j).classList.toggle('on',j===k))});
+document.getElementById('v0').classList.add('on');
+function step(dt){const s=SC[cur],a=st.A,b=st.B;t+=dt;
+  if(!st.hit){
+    const u=Math.min(Math.max((t-1)/s.dur,0),1);const nx=-2+4*sm(u);const vx=(nx-b.x)/dt;b.x=nx;b.y=-Math.atan2(vx,b.v);
+    b.z-=b.v*dt;a.z-=a.v*dt;
+    if(Math.abs(a.x-b.x)<1.9&&Math.abs(a.z-b.z)<4.4){st.hit=true;st.th=0;b.w=.9;a.w=-.5;b.vx=2.5;
+      document.getElementById('flash').style.opacity=.8;
+      setTimeout(()=>{document.getElementById('bar').style.display='block';
+        document.getElementById('ba').style.width=Math.max(s.a,8)+'%';document.getElementById('bb').style.width=Math.max(s.b,8)+'%';
+        document.getElementById('ba').textContent='A '+s.a+'%';document.getElementById('bb').textContent='B '+s.b+'%';
+        document.getElementById('why').textContent=s.w},900)}
+  }else{st.th+=dt;for(const c of[a,b]){c.v=Math.max(0,c.v-9*dt);c.y+=c.w*dt;c.w*=Math.pow(.25,dt);
+      c.z-=Math.cos(c.y)*c.v*dt;c.x-=Math.sin(c.y)*c.v*dt}
+    b.x+=(b.vx||0)*dt*Math.max(0,1-st.th);}
+  const f=document.getElementById('flash');f.style.opacity=Math.max(0,f.style.opacity-dt*2);
+  for(const[c,o]of[[A,a],[B,b]]){c.position.set(o.x,0,o.z);c.rotation.y=o.y}
+  const on=s.sig!==null&&t>=s.sig&&(Math.floor(t*3)%2===0);
+  B.userData.bl.forEach(m=>{m.material.color.set(on?0xffa500:0x553300);m.material.emissive=new THREE.Color(on?0xff8800:0)});
+  if(!st.hit&&t>6.5)reset(cur)}
+function camUpdate(){const a=st.A,b=st.B,mx=(a.x+b.x)/2,mz=(a.z+b.z)/2;
+  cam.up.set(0,1,0);
+  if(view===0){cam.position.set(mx+11,6,mz+14);cam.lookAt(mx-1,.8,mz-3)}
+  else if(view===1){cam.position.set(mx,34,mz);cam.up.set(0,0,-1);cam.lookAt(mx,0,mz)}
+  else{cam.position.set(a.x,1.35,a.z-.3);cam.lookAt(a.x-Math.sin(a.y)*20,1.2,a.z-Math.cos(a.y)*20)}}
+let last=performance.now();reset(0);
+(function loop(n){requestAnimationFrame(loop);const dt=Math.min((n-last)/1000,.05);last=n;
+  if(!st.hit||st.th<6)step(dt);else if(st.th>=6){reset(cur)}
+  camUpdate();R.render(sc,cam)})(last);
+addEventListener('resize',()=>{R.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()});
+</script>
+</body>
+</html>
