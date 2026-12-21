@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>회전교차로 사고 3D 시뮬레이션</title>
+<meta name="claude:search" content="회전교차로에서 이미 교차로 안을 도는 차량과 밖에서 진입하는 차량이 부딪히는 사고를 3D로 재현하는 시뮬레이션입니다. 시나리오를 고르면 진입 과정과 충돌, 과실비율을 확인합니다. 도표 차54-1 블랙박스 재현 도구와 비슷합니다.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#10151c;--fg:#f2f5f8;--mut:#9fb0c0;--pn:rgba(16,21,28,.84);--ac:#4aa3ff;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;overflow:hidden}
+canvas{display:block;width:100%;height:100%}
+#ui{position:fixed;left:0;right:0;top:env(safe-area-inset-top,0px);padding:10px;display:flex;flex-direction:column;gap:8px;pointer-events:none}
+.row{display:flex;flex-wrap:wrap;gap:6px;pointer-events:auto}
+button{background:var(--pn);color:var(--fg);border:1px solid #33414f;border-radius:8px;padding:8px 10px;font-size:13px;cursor:pointer}
+button.on{background:var(--ac);color:#04111f;border-color:var(--ac);font-weight:700}
+#info{position:fixed;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom,0px));background:var(--pn);border:1px solid #33414f;border-radius:12px;padding:12px 14px;max-width:600px;font-size:13px;line-height:1.5}
+#info b{font-size:14px}
+.leg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 0}
+.leg span{margin-right:10px}
+#bar{display:none;margin-top:8px}
+#bar .t{display:flex;height:22px;border-radius:6px;overflow:hidden;font-size:12px;font-weight:700}
+#bar .t div{display:flex;align-items:center;justify-content:center;color:#fff;transition:width .8s;white-space:nowrap}
+#flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="ui">
+  <div class="row" id="sc"></div>
+  <div class="row"><button id="rp">▶ 다시 재생</button><button id="v0">교차로 시점</button><button id="v1">탑뷰</button><button id="v2">A차량 블랙박스</button></div>
+</div>
+<div id="info">
+  <div class="leg"><span><i style="background:#2f7bff"></i>A: 교차로 안을 회전 중 (반시계)</span><span><i style="background:#e5392e"></i>B: 남쪽에서 진입</span></div>
+  <div id="desc" style="margin-top:6px"></div>
+  <div id="bar"><div class="t"><div id="ba" style="background:#2f7bff"></div><div id="bb" style="background:#e5392e"></div></div><div id="why" style="margin-top:6px;color:var(--mut)"></div></div>
+</div>
+<div id="flash"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const SC=[
+ {n:'① 기본 20:80',vA:8,vB:6,stop:false,late:.1,a:20,b:80,
+  d:'B가 서행만 하고 멈추지 않은 채 진입하다, 이미 회전 중이던 A와 부딪힙니다.',w:'회전 중인 차량에 우선권 → 회전 A 20 : 진입 B 80 (기본)'},
+ {n:'② 진입 전 일시정지 30:70',vA:8,vB:6,stop:true,late:.1,a:30,b:70,
+  d:'B가 양보선에서 완전히 일시정지한 뒤 진입했지만, 회전 중인 A와 충돌합니다.',w:'진입 전 일시정지 → 진입 차량 과실 −10% → A 30 : B 70'},
+ {n:'③ 선진입 30:70',vA:8,vB:6,stop:false,late:.4,a:30,b:70,
+  d:'B가 회전차로로 진입하는 도중 앞머리가 A보다 조금 먼저 들어간 상태에서, 뒤따라오던 A와 측면부로 부딪힙니다. (B가 완전히 합류한 뒤 후미를 추돌한 경우는 차54-1이 아니라 후미추돌로 봅니다)',w:'진입 중 충돌 + 진입차 앞머리가 명확히 먼저 진입 → 진입 차량 과실 −10% → A 30 : B 70'},
+ {n:'④ 후미추돌 100:0',vA:10,vB:6,stop:false,late:1.3,a:100,b:0,
+  d:'B가 이미 회전차로에 완전히 합류해 주행 중인데, 뒤늦게 다가온 A가 빠른 속도로 B의 후미를 들이받습니다. 진입 중 충돌이 아니므로 차54-1이 아닌 후미추돌로 봅니다.',w:'회전차로 흐름에 완전히 합류한 차량의 후미를 추돌 → 후행차 A 100 : 선행차 B 0 (차54-1 적용 안 됨)'}
+];
+const R=new THREE.WebGLRenderer({antialias:true});R.setPixelRatio(Math.min(devicePixelRatio,2));R.setSize(innerWidth,innerHeight);document.body.prepend(R.domElement);
+const sc=new THREE.Scene();sc.background=new THREE.Color(0x9cc9ee);sc.fog=new THREE.Fog(0x9cc9ee,90,340);
+const cam=new THREE.PerspectiveCamera(55,innerWidth/innerHeight,.1,500);
+sc.add(new THREE.HemisphereLight(0xffffff,0x557744,.9));
+const sun=new THREE.DirectionalLight(0xffffff,.8);sun.position.set(30,50,20);sc.add(sun);
+const M=(c,o)=>new THREE.MeshLambertMaterial(Object.assign({color:c},o||{}));
+function box(w,h,d,m,x,y,z,p){const o=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);o.position.set(x,y,z);(p||sc).add(o);return o}
+box(500,.1,500,M(0x4f9a4a),0,-.1,0);
+box(8,.1,400,M(0x33373d),0,0,0);box(400,.1,8,M(0x33373d),0,0,0);
+const ring=new THREE.Mesh(new THREE.CircleGeometry(17.5,64),M(0x33373d));ring.rotation.x=-Math.PI/2;ring.position.y=.01;sc.add(ring);
+const isl=new THREE.Mesh(new THREE.CylinderGeometry(9,9,.35,48),M(0x5f9a4a));isl.position.y=.17;sc.add(isl);
+const cb=new THREE.Mesh(new THREE.TorusGeometry(9.1,.18,6,64),M(0xd8d8d0));cb.rotation.x=Math.PI/2;cb.position.y=.3;sc.add(cb);
+for(const[x,z]of[[0,0],[2.5,2],[-3,-2.5],[3,-3]]){const tr=new THREE.Mesh(new THREE.ConeGeometry(1.6,4,8),M(0x2f7a38));tr.position.set(x,2.3,z);sc.add(tr)}
+for(let a=0;a<4;a++){const g=new THREE.Group();g.rotation.y=a*Math.PI/2;sc.add(g);
+  box(.25,.12,170,M(0xe0b400),0,.03,105,g);
+  box(3.6,.12,.35,M(0xffffff),2,.03,19.2,g);
+  for(const s of[-1,1])box(.2,.12,170,M(0xffffff),s*4,.02,105,g);
+  for(let d=24;d<160;d+=24)for(const s of[-1,1])box(.2,3.2,.2,M(0x888888),s*5.5,1.6,d,g)}
+for(const sx of[-1,1])for(const sz of[-1,1])box(12,4,12,M(0xb8b2a6),sx*32,2,sz*32);
+// 경로
+function Path(st,items){const P=[st.slice()];let c=st;
+  for(const it of items){if(it.pts){for(const p of it.pts)P.push(p);c=it.pts[it.pts.length-1];continue}
+    if(it.c){for(let k=1;k<=24;k++){const u=k/24,a=(1-u)*(1-u),b=2*u*(1-u),e=u*u;P.push([a*c[0]+b*it.c[0]+e*it.to[0],a*c[1]+b*it.c[1]+e*it.to[1]])}}
+    else{const n=Math.max(1,Math.round(Math.hypot(it.to[0]-c[0],it.to[1]-c[1])));for(let k=1;k<=n;k++){const u=k/n;P.push([c[0]+(it.to[0]-c[0])*u,c[1]+(it.to[1]-c[1])*u])}}c=it.to}
+  const cum=[0];for(let i=1;i<P.length;i++)cum.push(cum[i-1]+Math.hypot(P[i][0]-P[i-1][0],P[i][1]-P[i-1][1]));
+  return{P,cum,at(s){s=Math.min(Math.max(s,0),cum[cum.length-1]-.01);let i=0,h=cum.length-2;while(i<h){const m=(i+h+1)>>1;if(cum[m]<=s)i=m;else h=m-1}
+    const u=(s-cum[i])/(cum[i+1]-cum[i]),a=P[i],b=P[i+1],d=Math.hypot(b[0]-a[0],b[1]-a[1]);return{x:a[0]+(b[0]-a[0])*u,z:a[1]+(b[1]-a[1])*u,dx:(b[0]-a[0])/d,dz:(b[1]-a[1])/d}},
+    near(p){let bi=0,bd=1e9;P.forEach((q,i)=>{const d=Math.hypot(q[0]-p[0],q[1]-p[1]);if(d<bd){bd=d;bi=i}});return cum[bi]}}}
+const rp=(a0,a1,st)=>{const o=[];for(let a=a0;a<=a1;a+=st){const r=a*Math.PI/180;o.push([13*Math.cos(r),-13*Math.sin(r)])}return o};
+const P1=[6.5,11.26];
+const pB=Path([2,100],[{to:[2,18]},{c:[2,13.86],to:P1},{pts:rp(-55,70,5)},{c:[2,-13.1],to:[2,-18]},{to:[2,-100]}]);
+const ra=rp(-30,400,4);const pA=Path(ra[0],[{pts:ra.slice(1)}]);
+const sConf=pB.near(P1),sAc=pA.near(P1),sLine=81;
+// 차량: 옆모습 윤곽을 차폭만큼 밀어내 만듦
+const P=(c,o)=>new THREE.MeshPhongMaterial(Object.assign({color:c,shininess:90,specular:0x666666},o||{}));
+function prism(pts,width,m,g){const s=new THREE.Shape();
+  pts.forEach((p,i)=>{const q=pts[(i+1)%pts.length],n=Math.ceil(Math.hypot(q[0]-p[0],q[1]-p[1])/.25);
+    for(let k=0;k<n;k++){const x=p[0]+(q[0]-p[0])*k/n,y=p[1]+(q[1]-p[1])*k/n;(i||k)?s.lineTo(x,y):s.moveTo(x,y)}});
+  const geo=new THREE.ExtrudeGeometry(s,{depth:width-.16,steps:4,bevelThickness:.08,bevelSize:.06,bevelSegments:3});
+  geo.translate(0,0,-(width-.16)/2);geo.rotateY(Math.PI/2);geo.computeVertexNormals();
+  const o=new THREE.Mesh(geo,m);g.add(o);g.userData.soft.push({geo,base:geo.attributes.position.array.slice()});return o}
+function car(col,par){const g=new THREE.Group();g.userData={soft:[],bl:{'-1':[],'1':[]},wheels:[]};
+  const paint=P(col),glass=P(0x16232f,{shininess:160,specular:0xaaccee}),black=P(0x14161a,{shininess:10}),silver=P(0xc9d1d9);
+  // 차체, 유리, 지붕, B필러
+  prism([[-2.18,.42],[2.05,.38],[2.22,.55],[2.18,.76],[1.85,.87],[.95,1.02],[-1.45,1.08],[-2.12,1],[-2.22,.75]],1.82,paint,g);
+  prism([[-1.55,1.04],[1.02,.98],[.3,1.5],[-.1,1.57],[-.75,1.55]],1.6,glass,g);
+  prism([[-.82,1.52],[-.45,1.6],[.3,1.52],[.22,1.48],[-.45,1.55]],1.62,paint,g);
+  box(1.64,.52,.1,paint,0,1.3,.3,g);
+  const shadow=new THREE.Mesh(new THREE.PlaneGeometry(2.2,4.8),new THREE.MeshBasicMaterial({color:0,transparent:true,opacity:.28,depthWrite:false}));
+  shadow.rotation.x=-Math.PI/2;shadow.position.y=.075;g.add(shadow);
+  const cyl=(r,h,m)=>{const c=new THREE.Mesh(new THREE.CylinderGeometry(r,r,h,24),m);c.rotation.z=Math.PI/2;return c};
+  const tail=P(0xcc0000,{emissive:0x550000});
+  for(const x of[-1,1]){
+    for(const z of[-1.42,1.38]){
+      const arch=new THREE.Mesh(new THREE.CircleGeometry(.47,24,0,Math.PI),black);arch.rotation.y=x*Math.PI/2;arch.position.set(x*.915,.38,z);g.add(arch);
+      const w=new THREE.Group();w.position.set(x*.88,.38,z);w.add(cyl(.38,.28,black));
+      const rim=cyl(.25,.3,silver);w.add(rim);
+      for(let k=0;k<3;k++){const sp=box(.02,.44,.06,black,x*.155,0,0,w);sp.rotation.x=k*Math.PI/3}
+      g.add(w);g.userData.wheels.push(w)}
+    box(.22,.14,.2,paint,x*1.01,1.1,-.85,g);                       // 사이드미러
+    box(.02,.04,.22,silver,x*.92,.88,-.2,g);box(.02,.04,.22,silver,x*.92,.9,.75,g); // 손잡이
+    box(.06,.12,3.1,black,x*.89,.45,0,g);                          // 사이드스커트
+    box(.45,.13,.08,P(0xfffbe0,{emissive:0x999977}),x*.6,.72,-2.25,g);  // 전조등
+    g.userData.br=box(.5,.14,.08,tail,x*.58,.88,2.25,g);   // 후미등
+    for(const z of[-2.27,2.27]){const b=box(.18,.11,.08,P(0x8a5200),x*.82,z<0?.6:.88,z,g);g.userData.bl[x].push(b)}
+  }
+  box(.6,.16,.06,black,0,.6,-2.27,g);box(.52,.14,.04,P(0xffffff),0,.68,2.29,g);
+  (par&&par.add?par:sc).add(g);return g}
+// 찌그러짐: 충돌 지점 근처 꼭짓점을 차 안쪽으로 밀어 넣음
+function dent(mesh,lx,lz,power){for(const{geo}of mesh.userData.soft){const p=geo.attributes.position;
+  for(let i=0;i<p.count;i++){const x=p.getX(i),y=p.getY(i),z=p.getZ(i),d=Math.hypot(x-lx,z-lz);
+    if(d<1.2){const k=(1-d/1.2)*power,n=Math.sin(x*23+z*17+y*31)*.3+1;p.setXYZ(i,x*(1-k*.35*n),y,z-Math.sign(z)*k*.3*n)}}
+  p.needsUpdate=true;geo.computeVertexNormals()}}
+function repair(mesh){for(const{geo,base}of mesh.userData.soft){geo.attributes.position.array.set(base);geo.attributes.position.needsUpdate=true;geo.computeVertexNormals()}}
+// 충돌: 회전한 두 사각형의 겹침 검사(SAT) + 충격량
+const HW=.95,HL=2.28,MASS=1,INERTIA=(4*HW*HW+4*HL*HL)/12;
+const axes=c=>[[Math.cos(c.y),-Math.sin(c.y)],[-Math.sin(c.y),-Math.cos(c.y)]];
+const corners=c=>{const[r,f]=axes(c);return[[1,1],[1,-1],[-1,1],[-1,-1]].map(([i,j])=>[c.x+r[0]*HW*i+f[0]*HL*j,c.z+r[1]*HW*i+f[1]*HL*j])};
+const inside=(p,c)=>{const[r,f]=axes(c),x=p[0]-c.x,z=p[1]-c.z;return Math.abs(x*r[0]+z*r[1])<=HW&&Math.abs(x*f[0]+z*f[1])<=HL};
+function overlap(a,b){let depth=1e9,n;const dx=b.x-a.x,dz=b.z-a.z;
+  for(const ax of[...axes(a),...axes(b)]){const rad=c=>{const[r,f]=axes(c);return HW*Math.abs(r[0]*ax[0]+r[1]*ax[1])+HL*Math.abs(f[0]*ax[0]+f[1]*ax[1])};
+    const d=dx*ax[0]+dz*ax[1],o=rad(a)+rad(b)-Math.abs(d);if(o<=0)return null;
+    if(o<depth){depth=o;const k=d<0?-1:1;n=[ax[0]*k,ax[1]*k]}}
+  const pts=[...corners(a).filter(p=>inside(p,b)),...corners(b).filter(p=>inside(p,a))];
+  if(!pts.length)pts.push([(a.x+b.x)/2,(a.z+b.z)/2]);
+  return{n,depth,p:[0,1].map(i=>pts.reduce((s,p)=>s+p[i],0)/pts.length)}}
+function collide(a,b){const h=overlap(a,b);if(!h)return null;
+  const[nx,nz]=h.n,ax=h.p[0]-a.x,az=h.p[1]-a.z,bx=h.p[0]-b.x,bz=h.p[1]-b.z;
+  const rel=()=>[b.vx+b.w*bz-a.vx-a.w*az,b.vz-b.w*bx-a.vz+a.w*ax];
+  const push=(tx,tz,j)=>{for(const[c,rx,rz,s]of[[a,ax,az,-1],[b,bx,bz,1]]){c.vx+=s*j*tx/MASS;c.vz+=s*j*tz/MASS;c.w+=s*j*(rz*tx-rx*tz)/INERTIA}};
+  const eff=(tx,tz)=>2/MASS+((az*tx-ax*tz)**2+(bz*tx-bx*tz)**2)/INERTIA;
+  let v=rel();const vn=v[0]*nx+v[1]*nz;let speed=0;
+  if(vn<0){speed=-vn;const j=-1.25*vn/eff(nx,nz);push(nx,nz,j);
+    v=rel();const tx=-nz,tz=nx,jt=-(v[0]*tx+v[1]*tz)/eff(tx,tz);push(tx,tz,Math.max(-.45*j,Math.min(.45*j,jt)))}
+  a.x-=nx*h.depth/2;a.z-=nz*h.depth/2;b.x+=nx*h.depth/2;b.z+=nz*h.depth/2;
+  return{p:h.p,speed}}
+// 파편
+const bits=[];
+function burst(x,z){for(let i=0;i<40;i++){const m=box(.08,.03,.12,M([0x2f7bff,0xe5392e,0xbfe0ff,0x222222][i%4]),x,.8,z);
+  bits.push({m,v:[(Math.random()-.5)*7,Math.random()*4,-Math.random()*12]})}}
+// 충돌 후: 타이어가 옆미끄럼과 전진속도를 줄임 (운전자는 제동)
+function skid(c,dt){const[r,f]=axes(c);let side=c.vx*r[0]+c.vz*r[1],fwd=c.vx*f[0]+c.vz*f[1];
+  const slow=(v,a)=>Math.sign(v)*Math.max(0,Math.abs(v)-a*dt);side=slow(side,8);fwd=slow(fwd,6);
+  c.vx=r[0]*side+f[0]*fwd;c.vz=r[1]*side+f[1]*fwd;c.w=slow(c.w,1.6);c.v=fwd;
+  c.x+=c.vx*dt;c.z+=c.vz*dt;c.y+=c.w*dt}
+function vel(c,p,dt){c.vx=p?(c.x-p.x)/dt:0;c.vz=p?(c.z-p.z)/dt:0;c.w=0}
+function crash(h,ma,mb,a,b){for(const[m,c]of[[ma,a],[mb,b]]){const[r,f]=axes(c),x=h.p[0]-c.x,z=h.p[1]-c.z;
+    dent(m,x*r[0]+z*r[1],-(x*f[0]+z*f[1]),Math.min(1,.45+h.speed*.12))}
+  for(let i=0;i<36;i++){const m=box(.08,.03,.12,M([0x2f7bff,0xe5392e,0xbfe0ff,0x222222][i%4]),h.p[0],.8,h.p[1],ma.parent);
+    bits.push({m,v:[(a.vx+b.vx)/2+(Math.random()-.5)*7,Math.random()*4,(a.vz+b.vz)/2+(Math.random()-.5)*7]})}}
+function clearBits(){bits.splice(0).forEach(o=>o.m.parent.remove(o.m))}
+function slide(a,b,dt){for(let i=0;i<4;i++){skid(a,dt/4);skid(b,dt/4);collide(a,b)}}
+function draw(m,o,dt){m.position.set(o.x,0,o.z);m.rotation.y=o.y;const f=axes(o)[1],v=(o.vx||0)*f[0]+(o.vz||0)*f[1];
+  m.userData.wheels.forEach(w=>w.rotation.x-=v*dt/.38)}
+function debris(dt){for(const o of bits){o.v[1]-=9.8*dt;o.m.position.x+=o.v[0]*dt;o.m.position.y+=o.v[1]*dt;o.m.position.z+=o.v[2]*dt;
+  if(o.m.position.y<.08){o.m.position.y=.08;o.v=[o.v[0]*.85,0,o.v[2]*.85]}else o.m.rotation.x+=9*dt}}
+const CA=car(0x2f7bff),CB=car(0xe5392e);
+let st={},cur=0,view=0,t=0;
+const yawOf=(dx,dz)=>Math.atan2(-dx,-dz);
+function circ(o){const fx=-Math.sin(o.y),fz=-Math.cos(o.y);return[-1.4,0,1.4].map(k=>[o.x+fx*k,o.z+fz*k])}
+function sBf(s,t){ // 진입차량 경로상 위치
+  if(!s.stop)return st.s0B+s.vB*t;
+  const tb=8/3;if(t<tb)return st.s0B+8*t-1.5*t*t;
+  const t1=tb+1;if(t<t1)return sLine;const k=t-t1;return sLine+1.25*k*k}
+function reset(i){repair(CA);repair(CB);clearBits();cur=i;const s=SC[i];t=0;let tcB,s0B;
+  if(s.stop){s0B=sLine-64/6;tcB=8/3+1+Math.sqrt((sConf-sLine)/1.25)}else{tcB=5;s0B=sConf-s.vB*tcB}
+  st={s0B,hit:false,th:0,A:null,B:null,s0A:sAc-s.vA*(tcB+s.late)};
+  document.getElementById('bar').style.display='none';
+  document.getElementById('desc').innerHTML='<b>'+s.n+'</b><br>'+s.d+'<br><span style="color:var(--mut)">A '+Math.round(s.vA*3.6)+'km/h · B '+(s.stop?'정지 후 출발':Math.round(s.vB*3.6)+'km/h')+'</span>';
+  [...document.querySelectorAll('#sc button')].forEach((b,k)=>b.classList.toggle('on',k===i))}
+const scEl=document.getElementById('sc');
+SC.forEach((s,i)=>{const b=document.createElement('button');b.textContent=s.n;b.onclick=()=>reset(i);scEl.appendChild(b)});
+document.getElementById('rp').onclick=()=>reset(cur);
+[0,1,2].forEach(k=>document.getElementById('v'+k).onclick=()=>{view=k;[0,1,2].forEach(j=>document.getElementById('v'+j).classList.toggle('on',j===k))});
+document.getElementById('v0').classList.add('on');
+function pose(p,s){const q=p.at(s);return{x:q.x,z:q.z,y:yawOf(q.dx,q.dz),dx:q.dx,dz:q.dz}}
+function step(dt){debris(dt);const s=SC[cur];t+=dt;let a,b,sb0;
+  if(!st.hit){const sb=sBf(s,t),sbp=sBf(s,t-.02);const pa=st.A,pb=st.B;a=pose(pA,st.s0A+s.vA*t);b=pose(pB,sb);st.A=a;st.B=b;
+    const vb=(sb-sbp)/.02;
+    st.braking=s.stop&&(t<8/3+1.05);
+    vel(a,pa,dt);vel(b,pb,dt);const h=t>.5&&collide(a,b);
+    if(h){st.hit=true;st.th=0;crash(h,CA,CB,a,b);
+      document.getElementById('flash').style.opacity=.8;
+      setTimeout(()=>{if(!st.hit)return;document.getElementById('bar').style.display='block';
+        document.getElementById('ba').style.width=s.a+'%';document.getElementById('bb').style.width=s.b+'%';
+        document.getElementById('ba').textContent='A '+s.a+'%';document.getElementById('bb').textContent='B '+s.b+'%';
+        document.getElementById('why').textContent=s.w},900)}
+  }else{st.th+=dt;a=st.A;b=st.B;slide(a,b,dt)}
+  for(const[c,o,br]of[[CA,a,st.hit],[CB,b,st.hit||st.braking]]){draw(c,o,dt);
+    c.userData.br.material.emissive.set(br?0xff2200:0x550000);c.userData.br.material.color.set(br?0xff3322:0xcc0000)}
+  const f=document.getElementById('flash');f.style.opacity=Math.max(0,f.style.opacity-dt*2);
+  if(!st.hit&&t>14)reset(cur)}
+function camUpdate(){const a=st.A;cam.up.set(0,1,0);
+  if(view===0){cam.position.set(20,19,22);cam.lookAt(0,0,0)}
+  else if(view===1){cam.position.set(0,46,0);cam.up.set(0,0,-1);cam.lookAt(0,0,0)}
+  else{const fx=-Math.sin(a.y),fz=-Math.cos(a.y);cam.position.set(a.x+fx*.3,1.35,a.z+fz*.3);cam.lookAt(a.x+fx*20,1.2,a.z+fz*20)}}
+let last=performance.now();reset(0);step(.001);
+(function loop(n){requestAnimationFrame(loop);const dt=Math.min((n-last)/1000,.05);last=n;
+  if(!st.hit||st.th<6)step(dt);else reset(cur);
+  camUpdate();R.render(sc,cam)})(last);
+addEventListener('resize',()=>{R.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()});
+</script>
+</body>
+</html>
