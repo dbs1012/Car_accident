@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>차선 변경 차량 vs 오토바이 사고 3D 시뮬레이션</title>
+<meta name="claude:search" content="2차로를 달리던 자동차가 1차로로 차선을 바꾸다 1차로를 직진하던 오토바이와 부딪히는 사고를 3D로 재현하는 시뮬레이션입니다. 사각지대, 방향지시등, 실선 여부에 따른 과실비율을 비교합니다. 블랙박스 영상 재현 도구와 비슷합니다.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#10151c;--fg:#f2f5f8;--mut:#9fb0c0;--pn:rgba(16,21,28,.84);--ac:#4aa3ff;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;overflow:hidden}
+canvas{display:block;width:100%;height:100%}
+#ui{position:fixed;left:0;right:0;top:env(safe-area-inset-top,0px);padding:10px;display:flex;flex-direction:column;gap:8px;pointer-events:none}
+.row{display:flex;flex-wrap:wrap;gap:6px;pointer-events:auto}
+button{background:var(--pn);color:var(--fg);border:1px solid #33414f;border-radius:8px;padding:8px 10px;font-size:13px;cursor:pointer}
+button.on{background:var(--ac);color:#04111f;border-color:var(--ac);font-weight:700}
+#info{position:fixed;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom,0px));background:var(--pn);border:1px solid #33414f;border-radius:12px;padding:12px 14px;max-width:620px;font-size:13px;line-height:1.5}
+#info b{font-size:14px}
+.leg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 0}
+.leg span{margin-right:10px}
+#bar{display:none;margin-top:8px}
+#bar .t{display:flex;height:22px;border-radius:6px;overflow:hidden;font-size:12px;font-weight:700}
+#bar .t div{display:flex;align-items:center;justify-content:center;color:#fff;transition:width .8s;white-space:nowrap}
+#flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="ui">
+  <div class="row" id="sc"></div>
+  <div class="row"><button id="rp">▶ 다시 재생</button><button id="v0">추격 시점</button><button id="v1">탑뷰</button><button id="v2">오토바이 시점</button></div>
+</div>
+<div id="info">
+  <div class="leg"><span><i style="background:#2f7bff"></i>A: 오토바이 (1차로 직진)</span><span><i style="background:#e5392e"></i>B: 자동차 (2차로 → 1차로)</span><span><i style="background:#ff9a2e"></i>사각지대</span></div>
+  <div id="desc" style="margin-top:6px"></div>
+  <div id="bar"><div class="t"><div id="ba" style="background:#2f7bff"></div><div id="bb" style="background:#e5392e"></div></div><div id="why" style="margin-top:6px;color:var(--mut)"></div></div>
+</div>
+<div id="flash"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const SC=[
+ {n:'① 기본 20:80',sig:1,solid:false,a:20,b:80,la:'오토바이 20%',lb:'자동차 80%',
+  d:'점선 구간에서 B가 깜빡이를 켜고 1차로로 변경하는데, 사각지대에 있던 오토바이 A와 부딪힙니다.',w:'차 대 차였다면 30:70이지만, 오토바이의 사각지대·보호장구 특성을 반영해 실무에서는 오토바이 20 : 자동차 80이 많음'},
+ {n:'② 신호 미점등 0~10:90~100',sig:0,solid:false,a:5,b:95,la:'오토바이 0~10%',lb:'자동차 90~100%',
+  d:'B가 방향지시등을 켜지 않고 차선을 변경합니다.',w:'방향지시등 미점등 → 자동차 과실 90~100%까지 상향 (막대는 중간값 5:95)'},
+ {n:'③ 실선 변경 0~10:90~100',sig:1,solid:true,a:5,b:95,la:'오토바이 0~10%',lb:'자동차 90~100%',
+  d:'B가 깜빡이를 켰지만 실선 구간에서 차선을 변경합니다.',w:'실선에서 차선 변경 → 자동차 과실 90~100%까지 상향 (막대는 중간값 5:95)'}
+];
+const R=new THREE.WebGLRenderer({antialias:true});R.setPixelRatio(Math.min(devicePixelRatio,2));R.setSize(innerWidth,innerHeight);document.body.prepend(R.domElement);
+const sc=new THREE.Scene();sc.background=new THREE.Color(0x9cc9ee);sc.fog=new THREE.Fog(0x9cc9ee,60,260);
+const cam=new THREE.PerspectiveCamera(55,innerWidth/innerHeight,.1,500);
+sc.add(new THREE.HemisphereLight(0xffffff,0x667788,.95));
+const sun=new THREE.DirectionalLight(0xffffff,.7);sun.position.set(20,50,20);sc.add(sun);
+const M=(c,o)=>new THREE.MeshLambertMaterial(Object.assign({color:c},o||{}));
+function box(w,h,d,m,x,y,z,p){const o=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);o.position.set(x,y,z);(p||sc).add(o);return o}
+box(300,.1,600,M(0x6f8f62),0,-.1,-120);
+box(8,.1,600,M(0x33373d),0,0,-120);
+for(const x of[-4,4])box(.2,.12,600,M(0xffffff),x,.02,-120);
+for(let z=60;z>-300;z-=20)for(const s of[-1,1]){box(.2,3.2,.2,M(0x888888),s*5.5,1.6,z);box(.3,.3,.3,M(0xffe9a0),s*5.5,3.3,z)}
+const dash=new THREE.Group();sc.add(dash);
+function lines(solid){while(dash.children.length)dash.remove(dash.children[0]);
+  if(solid)box(.25,.12,420,M(0xffffff),0,.03,-110,dash);
+  else for(let z=60;z>-300;z-=8)box(.2,.12,3,M(0xffffff),0,.02,z,dash)}
+// 차량: 옆모습 윤곽을 차폭만큼 밀어내 만듦
+const P=(c,o)=>new THREE.MeshPhongMaterial(Object.assign({color:c,shininess:90,specular:0x666666},o||{}));
+function prism(pts,width,m,g){const s=new THREE.Shape();
+  pts.forEach((p,i)=>{const q=pts[(i+1)%pts.length],n=Math.ceil(Math.hypot(q[0]-p[0],q[1]-p[1])/.25);
+    for(let k=0;k<n;k++){const x=p[0]+(q[0]-p[0])*k/n,y=p[1]+(q[1]-p[1])*k/n;(i||k)?s.lineTo(x,y):s.moveTo(x,y)}});
+  const geo=new THREE.ExtrudeGeometry(s,{depth:width-.16,steps:4,bevelThickness:.08,bevelSize:.06,bevelSegments:3});
+  geo.translate(0,0,-(width-.16)/2);geo.rotateY(Math.PI/2);geo.computeVertexNormals();
+  const o=new THREE.Mesh(geo,m);g.add(o);g.userData.soft.push({geo,base:geo.attributes.position.array.slice()});return o}
+function car(col,par){const g=new THREE.Group();g.userData={soft:[],bl:{'-1':[],'1':[]},wheels:[]};
+  const paint=P(col),glass=P(0x16232f,{shininess:160,specular:0xaaccee}),black=P(0x14161a,{shininess:10}),silver=P(0xc9d1d9);
+  // 차체, 유리, 지붕, B필러
+  prism([[-2.18,.42],[2.05,.38],[2.22,.55],[2.18,.76],[1.85,.87],[.95,1.02],[-1.45,1.08],[-2.12,1],[-2.22,.75]],1.82,paint,g);
+  prism([[-1.55,1.04],[1.02,.98],[.3,1.5],[-.1,1.57],[-.75,1.55]],1.6,glass,g);
+  prism([[-.82,1.52],[-.45,1.6],[.3,1.52],[.22,1.48],[-.45,1.55]],1.62,paint,g);
+  box(1.64,.52,.1,paint,0,1.3,.3,g);
+  const shadow=new THREE.Mesh(new THREE.PlaneGeometry(2.2,4.8),new THREE.MeshBasicMaterial({color:0,transparent:true,opacity:.28,depthWrite:false}));
+  shadow.rotation.x=-Math.PI/2;shadow.position.y=.075;g.add(shadow);
+  const cyl=(r,h,m)=>{const c=new THREE.Mesh(new THREE.CylinderGeometry(r,r,h,24),m);c.rotation.z=Math.PI/2;return c};
+  const tail=P(0xcc0000,{emissive:0x550000});
+  for(const x of[-1,1]){
+    for(const z of[-1.42,1.38]){
+      const arch=new THREE.Mesh(new THREE.CircleGeometry(.47,24,0,Math.PI),black);arch.rotation.y=x*Math.PI/2;arch.position.set(x*.915,.38,z);g.add(arch);
+      const w=new THREE.Group();w.position.set(x*.88,.38,z);w.add(cyl(.38,.28,black));
+      const rim=cyl(.25,.3,silver);w.add(rim);
+      for(let k=0;k<3;k++){const sp=box(.02,.44,.06,black,x*.155,0,0,w);sp.rotation.x=k*Math.PI/3}
+      g.add(w);g.userData.wheels.push(w)}
+    box(.22,.14,.2,paint,x*1.01,1.1,-.85,g);                       // 사이드미러
+    box(.02,.04,.22,silver,x*.92,.88,-.2,g);box(.02,.04,.22,silver,x*.92,.9,.75,g); // 손잡이
+    box(.06,.12,3.1,black,x*.89,.45,0,g);                          // 사이드스커트
+    box(.45,.13,.08,P(0xfffbe0,{emissive:0x999977}),x*.6,.72,-2.25,g);  // 전조등
+    g.userData.br=box(.5,.14,.08,tail,x*.58,.88,2.25,g);   // 후미등
+    for(const z of[-2.27,2.27]){const b=box(.18,.11,.08,P(0x8a5200),x*.82,z<0?.6:.88,z,g);g.userData.bl[x].push(b)}
+  }
+  box(.6,.16,.06,black,0,.6,-2.27,g);box(.52,.14,.04,P(0xffffff),0,.68,2.29,g);
+  (par&&par.add?par:sc).add(g);return g}
+// 찌그러짐: 충돌 지점 근처 꼭짓점을 차 안쪽으로 밀어 넣음
+function dent(mesh,lx,lz,power){for(const{geo}of mesh.userData.soft){const p=geo.attributes.position;
+  for(let i=0;i<p.count;i++){const x=p.getX(i),y=p.getY(i),z=p.getZ(i),d=Math.hypot(x-lx,z-lz);
+    if(d<1.2){const k=(1-d/1.2)*power,n=Math.sin(x*23+z*17+y*31)*.3+1;p.setXYZ(i,x*(1-k*.35*n),y,z-Math.sign(z)*k*.3*n)}}
+  p.needsUpdate=true;geo.computeVertexNormals()}}
+function repair(mesh){for(const{geo,base}of mesh.userData.soft){geo.attributes.position.array.set(base);geo.attributes.position.needsUpdate=true;geo.computeVertexNormals()}}
+// 충돌: 회전한 두 사각형의 겹침 검사(SAT) + 충격량
+const HW=.95,HL=2.28,MASS=1,INERTIA=(4*HW*HW+4*HL*HL)/12;
+const mass=c=>c.m||MASS,inertia=c=>mass(c)*(4*(c.hw||HW)**2+4*(c.hl||HL)**2)/12;
+const axes=c=>[[Math.cos(c.y),-Math.sin(c.y)],[-Math.sin(c.y),-Math.cos(c.y)]];
+const corners=c=>{const[r,f]=axes(c);return[[1,1],[1,-1],[-1,1],[-1,-1]].map(([i,j])=>[c.x+r[0]*(c.hw||HW)*i+f[0]*(c.hl||HL)*j,c.z+r[1]*(c.hw||HW)*i+f[1]*(c.hl||HL)*j])};
+const inside=(p,c)=>{const[r,f]=axes(c),x=p[0]-c.x,z=p[1]-c.z;return Math.abs(x*r[0]+z*r[1])<=(c.hw||HW)&&Math.abs(x*f[0]+z*f[1])<=(c.hl||HL)};
+function overlap(a,b){let depth=1e9,n;const dx=b.x-a.x,dz=b.z-a.z;
+  for(const ax of[...axes(a),...axes(b)]){const rad=c=>{const[r,f]=axes(c);return (c.hw||HW)*Math.abs(r[0]*ax[0]+r[1]*ax[1])+(c.hl||HL)*Math.abs(f[0]*ax[0]+f[1]*ax[1])};
+    const d=dx*ax[0]+dz*ax[1],o=rad(a)+rad(b)-Math.abs(d);if(o<=0)return null;
+    if(o<depth){depth=o;const k=d<0?-1:1;n=[ax[0]*k,ax[1]*k]}}
+  const pts=[...corners(a).filter(p=>inside(p,b)),...corners(b).filter(p=>inside(p,a))];
+  if(!pts.length)pts.push([(a.x+b.x)/2,(a.z+b.z)/2]);
+  return{n,depth,p:[0,1].map(i=>pts.reduce((s,p)=>s+p[i],0)/pts.length)}}
+function collide(a,b){const h=overlap(a,b);if(!h)return null;
+  const[nx,nz]=h.n,ax=h.p[0]-a.x,az=h.p[1]-a.z,bx=h.p[0]-b.x,bz=h.p[1]-b.z;
+  const rel=()=>[b.vx+b.w*bz-a.vx-a.w*az,b.vz-b.w*bx-a.vz+a.w*ax];
+  const push=(tx,tz,j)=>{for(const[c,rx,rz,s]of[[a,ax,az,-1],[b,bx,bz,1]]){c.vx+=s*j*tx/mass(c);c.vz+=s*j*tz/mass(c);c.w+=s*j*(rz*tx-rx*tz)/inertia(c)}};
+  const eff=(tx,tz)=>1/mass(a)+1/mass(b)+(az*tx-ax*tz)**2/inertia(a)+(bz*tx-bx*tz)**2/inertia(b);
+  let v=rel();const vn=v[0]*nx+v[1]*nz;let speed=0;
+  if(vn<0){speed=-vn;const j=-1.25*vn/eff(nx,nz);push(nx,nz,j);
+    v=rel();const tx=-nz,tz=nx,jt=-(v[0]*tx+v[1]*tz)/eff(tx,tz);push(tx,tz,Math.max(-.45*j,Math.min(.45*j,jt)))}
+  const ka=mass(b)/(mass(a)+mass(b)),kb=1-ka;a.x-=nx*h.depth*ka;a.z-=nz*h.depth*ka;b.x+=nx*h.depth*kb;b.z+=nz*h.depth*kb;
+  return{p:h.p,speed}}
+// 파편
+const bits=[];
+function burst(x,z){for(let i=0;i<40;i++){const m=box(.08,.03,.12,M([0x2f7bff,0xe5392e,0xbfe0ff,0x222222][i%4]),x,.8,z);
+  bits.push({m,v:[(Math.random()-.5)*7,Math.random()*4,-Math.random()*12]})}}
+// 충돌 후: 타이어가 옆미끄럼과 전진속도를 줄임 (운전자는 제동)
+function skid(c,dt){const[r,f]=axes(c);let side=c.vx*r[0]+c.vz*r[1],fwd=c.vx*f[0]+c.vz*f[1];
+  const slow=(v,a)=>Math.sign(v)*Math.max(0,Math.abs(v)-a*dt);side=slow(side,8);fwd=slow(fwd,6);
+  c.vx=r[0]*side+f[0]*fwd;c.vz=r[1]*side+f[1]*fwd;c.w=slow(c.w,1.6);c.v=fwd;
+  c.x+=c.vx*dt;c.z+=c.vz*dt;c.y+=c.w*dt}
+function vel(c,p,dt){c.vx=p?(c.x-p.x)/dt:0;c.vz=p?(c.z-p.z)/dt:0;c.w=0}
+function crash(h,ma,mb,a,b){if(ma.userData.rider)eject(ma,a);for(const[m,c]of[[ma,a],[mb,b]]){const[r,f]=axes(c),x=h.p[0]-c.x,z=h.p[1]-c.z;
+    dent(m,x*r[0]+z*r[1],-(x*f[0]+z*f[1]),Math.min(1,.45+h.speed*.12))}
+  for(let i=0;i<36;i++){const m=box(.08,.03,.12,M([0x2f7bff,0xe5392e,0xbfe0ff,0x222222][i%4]),h.p[0],.8,h.p[1],ma.parent);
+    bits.push({m,v:[(a.vx+b.vx)/2+(Math.random()-.5)*7,Math.random()*4,(a.vz+b.vz)/2+(Math.random()-.5)*7]})}}
+function clearBits(){bits.splice(0).forEach(o=>o.m.parent.remove(o.m))}
+function slide(a,b,dt){for(let i=0;i<4;i++){skid(a,dt/4);skid(b,dt/4);collide(a,b)}}
+function draw(m,o,dt){m.position.set(o.x,0,o.z);m.rotation.y=o.y;const f=axes(o)[1],v=(o.vx||0)*f[0]+(o.vz||0)*f[1];
+  m.userData.wheels.forEach(w=>w.rotation.x-=v*dt/.38)}
+function debris(dt){fall(dt);for(const o of bits){o.v[1]-=9.8*dt;o.m.position.x+=o.v[0]*dt;o.m.position.y+=o.v[1]*dt;o.m.position.z+=o.v[2]*dt;
+  if(o.m.position.y<.08){o.m.position.y=.08;o.v=[o.v[0]*.85,0,o.v[2]*.85]}else o.m.rotation.x+=9*dt}}
+// 오토바이 + 운전자
+function rod(p,q,r,m,g){const a=new THREE.Vector3(...p),d=new THREE.Vector3(...q).sub(a),o=new THREE.Mesh(new THREE.CylinderGeometry(r,r,d.length(),10),m);
+  o.position.copy(a).addScaledVector(d,.5);o.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),d.normalize());g.add(o);return o}
+function ball(r,m,x,y,z,g,sx=1,sy=1,sz=1){const o=new THREE.Mesh(new THREE.SphereGeometry(r,18,14),m);o.position.set(x,y,z);o.scale.set(sx,sy,sz);g.add(o);return o}
+function moto(bag){const g=new THREE.Group(),r=new THREE.Group();g.add(r);r.rotation.order='ZYX';
+  const paint=P(0x2f7bff),black=P(0x17191d,{shininess:15}),metal=P(0xc3ccd6),jacket=P(0xff8a2a,{shininess:20}),pants=P(0x2b3447,{shininess:5});
+  g.userData={r,soft:[],wheels:[]};
+  for(const z of[-.72,.72]){const w=new THREE.Group();w.position.set(0,.33,z);
+    for(const[rad,tube,m]of[[.25,.085,black],[.17,.025,metal]]){const o=new THREE.Mesh(new THREE.TorusGeometry(rad,tube,12,28),m);o.rotation.y=Math.PI/2;w.add(o)}
+    for(let k=0;k<3;k++)box(.03,.34,.03,metal,0,0,0,w).rotation.x=k*Math.PI/3;
+    r.add(w);g.userData.wheels.push(w)}
+  for(const x of[-.11,.11]){rod([x,.33,-.72],[x,1.02,-.45],.032,metal,r);rod([x,.33,.72],[x,.55,.1],.035,black,r)}
+  box(.26,.26,.42,metal,0,.45,0,r);rod([.17,.38,0],[.19,.48,.85],.06,metal,r);
+  ball(.22,paint,0,.78,-.18,r,.85,.8,1.5);box(.24,.1,.6,black,0,.82,.32,r);
+  ball(.2,paint,0,.76,.66,r,.7,.55,1.4);ball(.18,paint,0,.9,-.54,r,1,1,.8);
+  ball(.09,P(0xfffbe0,{emissive:0x999977}),0,.9,-.68,r);box(.14,.08,.05,P(0xd01010,{emissive:0x660000}),0,.78,.93,r);
+  rod([-.36,1.06,-.42],[.36,1.06,-.42],.025,black,r);
+  for(const x of[-.3,.3]){rod([x,1.06,-.43],[x*1.2,1.22,-.48],.012,black,r);ball(.05,black,x*1.2,1.23,-.48,r,1.3,1,.4)}
+  const h=new THREE.Group();h.position.set(0,.95,.22);r.add(h);
+  rod([0,0,0],[0,.5,-.2],.17,jacket,h);
+  for(const x of[-1,1]){rod([x*.1,0,0],[x*.2,-.08,-.4],.085,pants,h);rod([x*.2,-.08,-.4],[x*.2,-.55,-.28],.065,pants,h);
+    box(.12,.1,.24,black,x*.2,-.58,-.33,h);rod([x*.2,.45,-.18],[x*.29,.22,-.4],.06,jacket,h);rod([x*.29,.22,-.4],[x*.3,.11,-.64],.05,jacket,h)}
+  ball(.2,P(0xf4f6f8),0,.74,-.25,h);ball(.165,P(0x0d1420,{shininess:200}),0,.74,-.31,h,.95,.55,.9);
+  if(bag){box(.52,.46,.44,P(bag),0,1.14,.66,r);box(.54,.05,.46,black,0,1.38,.66,r)}
+  g.userData.rider=h;sc.add(g);return g}
+let flying=null;
+function eject(m,c){const h=m.userData.rider;m.position.set(c.x,0,c.z);m.rotation.y=c.y;m.updateMatrixWorld(true);sc.attach(h);
+  flying={h,v:[c.vx*1.1,3.2,c.vz*1.1],done:false}}
+function fall(dt){const f=flying;if(!f||f.done)return;f.v[1]-=9.8*dt;f.h.position.x+=f.v[0]*dt;f.h.position.y+=f.v[1]*dt;f.h.position.z+=f.v[2]*dt;f.h.rotation.x-=4*dt;
+  if(f.h.position.y<.28&&f.v[1]<0){f.h.position.y=.28;f.h.rotation.set(-Math.PI/2,0,f.h.rotation.z);f.done=true}}
+function mount(m){flying=null;const h=m.userData.rider;m.userData.r.add(h);h.position.set(0,.95,.22);h.rotation.set(0,0,0)}
+const CB=car(0xe5392e),CA=moto();
+CB.userData.bz=box(2.4,.03,5.5,M(0xff9a2e,{transparent:true,opacity:.5}),-2.1,.04,3.4,CB);
+let st={},cur=0,view=0,t=0,focal=0,lastView=-1;
+const sm=u=>{u=Math.min(Math.max(u,0),1);return u*u*(3-2*u)};
+const circ=(o,ks)=>{const fx=-Math.sin(o.y),fz=-Math.cos(o.y);return ks.map(k=>[o.x+fx*k,o.z+fz*k])};
+const VA=17,VB=14;
+function reset(i){lastView=-1;repair(CB);mount(CA);clearBits();cur=i;const s=SC[i];t=0;lines(s.solid);
+  st={hit:false,th:0,A:{x:-2,z:9,y:0,roll:0,vx:0,vz:-VA,w:0},B:{x:2,z:0,y:0,vx:0,vz:-VB,w:0}};
+  Object.assign(st.A,{hw:.35,hl:1.05,m:.25});
+  document.getElementById('bar').style.display='none';
+  document.getElementById('desc').innerHTML='<b>'+s.n+'</b><br>'+s.d+'<br><span style="color:var(--mut)">오토바이 '+Math.round(VA*3.6)+'km/h · 자동차 '+Math.round(VB*3.6)+'km/h · 오토바이는 자동차 왼쪽 뒤 사각지대에서 접근</span>';
+  [...document.querySelectorAll('#sc button')].forEach((b,k)=>b.classList.toggle('on',k===i))}
+const scEl=document.getElementById('sc');
+SC.forEach((s,i)=>{const b=document.createElement('button');b.textContent=s.n;b.onclick=()=>reset(i);scEl.appendChild(b)});
+document.getElementById('rp').onclick=()=>reset(cur);
+[0,1,2].forEach(k=>document.getElementById('v'+k).onclick=()=>{view=k;[0,1,2].forEach(j=>document.getElementById('v'+j).classList.toggle('on',j===k))});
+document.getElementById('v0').classList.add('on');
+function step(dt){debris(dt);const s=SC[cur];t+=dt;const a=st.A,b=st.B;
+  if(!st.hit){const pa0={...a},pb0={...b};
+    const u=(t-1)/2.5,nx=2-4*sm(u),px=b.x;b.x=nx;b.z=-VB*t;const vx=(nx-px)/Math.max(dt,.001);b.y=-Math.atan2(vx,VB);b.vx=vx;
+    a.x=-2;a.z=9-VA*t;a.y=0;
+    vel(a,pa0,dt);vel(b,pb0,dt);const h=t>.5&&collide(a,b);
+    if(h){st.hit=true;st.th=0;crash(h,CA,CB,a,b);
+      document.getElementById('flash').style.opacity=.8;
+      setTimeout(()=>{if(!st.hit)return;document.getElementById('bar').style.display='block';
+        document.getElementById('ba').style.width=Math.max(s.a,12)+'%';document.getElementById('bb').style.width=Math.max(s.b,12)+'%';
+        document.getElementById('ba').textContent=s.la;document.getElementById('bb').textContent=s.lb;
+        document.getElementById('why').textContent=s.w},900)}
+  }else{st.th+=dt;slide(a,b,dt)
+    a.roll+=(1.45-a.roll)*Math.min(1,dt*6)}
+  draw(CA,a,dt);CA.userData.r.rotation.z=a.roll;
+  draw(CB,b,dt);
+  const on=s.sig&&!st.hit&&Math.floor(t*3)%2===0;
+  CB.userData.bl[-1].forEach(m=>{m.material.color.set(on?0xffa500:0x553300);m.material.emissive.set(on?0xff8800:0x000000)});
+  CB.userData.bz.visible=!st.hit;
+  CB.userData.br.material.color.set(st.hit?0xff3322:0xcc0000);CB.userData.br.material.emissive.set(st.hit?0xff2200:0x550000);
+  const f=document.getElementById('flash');f.style.opacity=Math.max(0,f.style.opacity-dt*2);
+  if(!st.hit&&t>7)reset(cur)}
+function camUpdate(){const a=st.A,b=st.B,mx=(a.x+b.x)/2,mz=(a.z+b.z)/2,sep=Math.hypot(a.x-b.x,a.z-b.z);cam.up.set(0,1,0);
+  if(view===0){const d=Math.min(2.4,Math.max(.9,.75+sep*.028));cam.position.set(mx+9*d,5.5*d,mz+13*d);cam.lookAt(mx,.8,mz)}
+  else if(view===1){cam.position.set(mx,Math.max(28,20+sep*1.1),mz);cam.up.set(0,0,-1);cam.lookAt(mx,0,mz)}
+  else{const fx=-Math.sin(a.y),fz=-Math.cos(a.y);cam.position.set(a.x+fx*.2,1.7,a.z+fz*.2);cam.lookAt(a.x+fx*20,1.4,a.z+fz*20)}}
+// 화면 맞춤: 버튼과 설명창 사이에 중심을 두고, 창이 작아지면 축소
+const T0=Math.tan(55*Math.PI/360);
+function zoomFit(){const W=innerWidth,H=innerHeight;
+  const u=document.getElementById('ui').getBoundingClientRect(),p=document.getElementById('info').getBoundingClientRect();
+  const top=p.top-(document.getElementById('bar').offsetHeight?0:66);// 과실비율 막대 자리
+  const h=Math.max(top-u.bottom,140),cy=(u.bottom+top)/2;
+  // 처음부터 가까이 보이는 고정 배율, 창이 작아지면 축소
+  const f=Math.min(H/2/T0*1.25,W*.9,h*1.9);
+  focal=lastView===view?focal+(f-focal)*.08:f;lastView=view;
+  cam.fov=Math.atan(H/2/focal)*360/Math.PI;cam.aspect=W/H;
+  cam.setViewOffset(W,H,0,H/2-cy,W,H)}
+function resize(){R.setSize(innerWidth,innerHeight);lastView=-1}
+addEventListener('resize',resize);resize();
+let last=performance.now();reset(0);step(.001);
+(function loop(n){requestAnimationFrame(loop);const dt=Math.min((n-last)/1000,.05);last=n;
+  if(!st.hit||st.th<6)step(dt);else reset(cur);
+  camUpdate();zoomFit();R.render(sc,cam)})(last);
+</script>
+</body>
+</html>
